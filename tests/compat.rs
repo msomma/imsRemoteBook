@@ -55,8 +55,11 @@ fn argomenti() {
     assert_eq!(a, ["-load", "Default Settings", "-ssh", "-2", "-l", "admin", "-pwfile", "PIPE", "-L", "80:a b:80", "-N", "-P", "2222", "127.0.0.1"]);
     assert!(plan::putty_args(&b, find(&b, "Cattivo"), None).is_err());
     let due = find(&b, "Desktop Due");
-    assert_eq!(plan::mstsc_args(&b, due).unwrap(), ["/v:rdp.example.test:63389", "/admin"]);
-    let f = plan::rdp_file(&b, due, Some("AB"), "C:\\;").unwrap();
+    assert_eq!(plan::mstsc_args(&b, due, false).unwrap(), ["/v:rdp.example.test:63389", "/admin"]);
+    assert_eq!(plan::mstsc_args(&b, due, true).unwrap(), ["/v:rdp.example.test:63389", "/admin", "/multimon"]);
+    let multi = plan::rdp_file(&b, due, None, "", true).unwrap();
+    assert!(multi.contains("screen mode id:i:2\r\nuse multimon:i:1\r\n") && !multi.contains("dynamic resolution"));
+    let f = plan::rdp_file(&b, due, Some("AB"), "C:\\;", false).unwrap();
     for line in ["full address:s:rdp.example.test:63389", "username:s:AZIENDA\\capo", "administrative session:i:1",
         "authentication level:i:0", "session bpp:i:16", "redirectclipboard:i:1", "drivestoredirect:s:C:\\;", "password 51:b:AB"] {
         assert!(f.split("\r\n").any(|l| l == line), "manca {line}");
@@ -142,7 +145,7 @@ fn file_reale() {
             continue;
         }
         launch += match plan::kind(b.get(i, "Protocol")) {
-            Some(plan::Kind::Rdp) => plan::mstsc_args(&b, i).is_ok() && plan::rdp_file(&b, i, None, "").is_ok(),
+            Some(plan::Kind::Rdp) => plan::mstsc_args(&b, i, false).is_ok() && plan::rdp_file(&b, i, None, "", false).is_ok(),
             Some(plan::Kind::Putty(_)) => plan::putty_args(&b, i, None).is_ok(),
             Some(plan::Kind::Web(_)) => plan::host(&b, i).is_ok(),
             None => false,

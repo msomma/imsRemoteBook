@@ -48,6 +48,7 @@ const EXIT: u16 = 4;
 const CONNECT: u16 = 10;
 const CONNECT_NEW: u16 = 11;
 const CONNECT_WINDOW: u16 = 12;
+const CONNECT_MONITORS: u16 = 18;
 const RECONNECT: u16 = 13;
 const FULLSCREEN: u16 = 14;
 const CLOSE_TAB: u16 = 15;
@@ -272,6 +273,7 @@ fn menu() -> HMENU {
         ("&Vista", &[(BAR_HIDE, "&Nascondi la barra laterale\tF9"), (BAR_SIDE, "Barra laterale a &destra")]),
         ("&Sessioni", &[
             (CONNECT, "&Connetti\tInvio"), (CONNECT_NEW, "Connetti in un'&altra scheda"), (CONNECT_WINDOW, "Connetti in una &finestra separata"),
+            (CONNECT_MONITORS, "Connetti su tutti i &monitor (RDP)"),
             (0, ""), (RECONNECT, "&Riconnetti"), (FULLSCREEN, "&Schermo intero (RDP)"), (NEXT_TAB, "Scheda s&uccessiva\tCtrl+Tab"), (CLOSE_TAB, "C&hiudi scheda\tCtrl+W"),
             (CLOSE_OTHERS, "Chiudi le &altre schede"),
         ]),
@@ -1067,7 +1069,7 @@ impl App {
             Err(e) => return self.report(Err(e)),
         };
         if web {
-            return self.connect_window(node);
+            return self.connect_window(node, false);
         }
         let pane = child(self.main, "RubricaPane", "", WS_CLIPCHILDREN, 0, 0);
         let session = Session { node, title, pane, content: Content::Ended("Connessione in corso...".into()), resized: None };
@@ -1171,12 +1173,16 @@ impl App {
         }
     }
 
-    fn connect_window(&self, node: usize) {
+    fn is_rdp(&self, node: usize) -> bool {
+        self.book.borrow().as_ref().is_some_and(|b| !b.nodes[node].is_folder && plan::kind(b.get(node, "Protocol")) == Some(Kind::Rdp))
+    }
+
+    fn connect_window(&self, node: usize, all_monitors: bool) {
         self.end_edit(true);
         let r = {
             let (book, settings) = (self.book.borrow(), self.settings.borrow());
             let Some(b) = book.as_ref() else { return };
-            launch::connect(b, node, &settings)
+            launch::connect(b, node, &settings, all_monitors)
         };
         self.report(r);
     }
@@ -1389,9 +1395,14 @@ impl App {
 
     fn tree_menu(&self) {
         let connection = matches!((self.book.borrow().as_ref(), self.current.get()), (Some(b), Some(i)) if !b.nodes[i].is_folder);
+        let rdp = self.current.get().is_some_and(|i| self.is_rdp(i));
         let edit = [(NEW, "Nuova connessione"), (NEW_FOLDER, "Nuova cartella"), (DUPLICATE, "Duplica"), (RENAME, "Rinomina"), (DELETE, "Elimina")];
         if connection {
-            let mut all = vec![(CONNECT, "Connetti"), (CONNECT_NEW, "Connetti in un'altra scheda"), (CONNECT_WINDOW, "Connetti in una finestra separata"), (0, "")];
+            let mut all = vec![(CONNECT, "Connetti"), (CONNECT_NEW, "Connetti in un'altra scheda"), (CONNECT_WINDOW, "Connetti in una finestra separata")];
+            if rdp {
+                all.push((CONNECT_MONITORS, "Connetti su tutti i monitor"));
+            }
+            all.push((0, ""));
             all.extend(edit);
             all.extend([(0, ""), (COPY_HOST, "Copia host"), (COPY_USER, "Copia utente"), (COPY_PASSWORD, "Copia password")]);
             self.track(&all, &[], 0);
@@ -1540,9 +1551,13 @@ impl App {
             }
             CONNECT_WINDOW => {
                 if let Some(c) = current {
-                    self.connect_window(c);
+                    self.connect_window(c, false);
                 }
             }
+            CONNECT_MONITORS => match current {
+                Some(c) if self.is_rdp(c) => self.connect_window(c, true),
+                _ => self.status("Scegli prima una connessione RDP"),
+            },
             RECONNECT => {
                 if let Some(a) = active {
                     self.reconnect(a);

@@ -21,12 +21,12 @@ use crate::{
 };
 
 /// Avvia la connessione e restituisce il messaggio per la barra di stato.
-pub fn connect(book: &Book, i: usize, settings: &Settings) -> Result<String, String> {
+pub fn connect(book: &Book, i: usize, settings: &Settings, all_monitors: bool) -> Result<String, String> {
     let name = book.get(i, "Name");
     let protocol = book.get(i, "Protocol");
     match plan::kind(protocol) {
-        Some(Kind::Rdp) if settings.rdp_file => rdp_with_file(book, i),
-        Some(Kind::Rdp) => rdp_direct(book, i),
+        Some(Kind::Rdp) if settings.rdp_file => rdp_with_file(book, i, all_monitors),
+        Some(Kind::Rdp) => rdp_direct(book, i, all_monitors),
         Some(Kind::Putty(_)) => {
             let started = putty(book, i, settings, None)?;
             Ok(format!("{name}: PuTTY avviato{}", started.note))
@@ -90,8 +90,8 @@ fn mstsc() -> Command {
     Command::new(mstsc_path())
 }
 
-fn rdp_direct(book: &Book, i: usize) -> Result<String, String> {
-    let args = plan::mstsc_args(book, i)?;
+fn rdp_direct(book: &Book, i: usize, all_monitors: bool) -> Result<String, String> {
+    let args = plan::mstsc_args(book, i, all_monitors)?;
     let target = format!("TERMSRV/{}", plan::host(book, i)?);
     let user = plan::full_user(book, i);
     let password = book.password(i).map_err(|e| e.to_string())?;
@@ -108,13 +108,13 @@ fn rdp_direct(book: &Book, i: usize) -> Result<String, String> {
     Ok(format!("{}: Desktop remoto avviato", book.get(i, "Name")))
 }
 
-fn rdp_with_file(book: &Book, i: usize) -> Result<String, String> {
+fn rdp_with_file(book: &Book, i: usize, all_monitors: bool) -> Result<String, String> {
     let password = book.password(i).map_err(|e| e.to_string())?;
     let secret = match password.as_str() {
         "" => None,
         p => Some(win::protect_for_rdp(p).map_err(|e| format!("DPAPI: {e}"))?),
     };
-    let text = plan::rdp_file(book, i, secret.as_deref(), &win::local_drives())?;
+    let text = plan::rdp_file(book, i, secret.as_deref(), &win::local_drives(), all_monitors)?;
     let bytes: Vec<u8> = [0xFEFF].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();
     let path = TempFile(std::env::temp_dir().join(format!("rubrica-{}.rdp", win::random_name())));
     fs::File::create_new(&path.0)

@@ -9,6 +9,8 @@ Avvia `rubrica.exe` e apri il file dal menu File: la volta dopo si riapre da sol
 
 - **Doppio clic o Invio** su una connessione la apre in una scheda. Le sessioni restano attive tutte
   insieme: per passare dall'una all'altra clicca la scheda, o la connessione nell'albero.
+- **Due monitor**: tasto destro su una connessione RDP, "Connetti su tutti i monitor". Apre il Desktop
+  remoto di Windows a schermo intero, e il server vede ogni schermo separato.
 - Tasto destro sulla scheda: riconnetti, schermo intero, chiudi. La × o la rotellina la chiudono.
 - **Configurazione**: clicca un valore per modificarlo; tasto destro per ereditarlo dalla cartella.
 - Nell'albero: trascina per spostare, F2 rinomina, Canc elimina, Ctrl+N nuova, Ctrl+D duplica.

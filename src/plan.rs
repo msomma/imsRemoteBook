@@ -112,7 +112,8 @@ fn uses_gateway(book: &Book, i: usize) -> bool {
         && !book.get(i, "RDGatewayHostname").trim().is_empty()
 }
 
-pub fn mstsc_args(book: &Book, i: usize) -> Result<Vec<String>, String> {
+/// `all_monitors`: a schermo intero, e il server vede tanti schermi quanti ne ha questo PC.
+pub fn mstsc_args(book: &Book, i: usize, all_monitors: bool) -> Result<Vec<String>, String> {
     let mut a = vec![format!("/v:{}", host_port(&host(book, i)?, book.port(i)))];
     if book.flag(i, "ConnectToConsole") {
         a.push("/admin".into());
@@ -120,12 +121,15 @@ pub fn mstsc_args(book: &Book, i: usize) -> Result<Vec<String>, String> {
     if uses_gateway(book, i) {
         a.push(format!("/g:{}", book.get(i, "RDGatewayHostname").trim()));
     }
+    if all_monitors {
+        a.push("/multimon".into());
+    }
     Ok(a)
 }
 
 /// Contenuto di un file .rdp con le opzioni della connessione.
 /// `password_hex` è la password già protetta con DPAPI, `local_drives` es. `C:\;D:\;`.
-pub fn rdp_file(book: &Book, i: usize, password_hex: Option<&str>, local_drives: &str) -> Result<String, String> {
+pub fn rdp_file(book: &Book, i: usize, password_hex: Option<&str>, local_drives: &str, all_monitors: bool) -> Result<String, String> {
     let get = |k| book.get(i, k);
     let on = |k| book.flag(i, k) as u8;
     let off = |k| !book.flag(i, k) as u8;
@@ -174,7 +178,10 @@ pub fn rdp_file(book: &Book, i: usize, password_hex: Option<&str>, local_drives:
     ];
     let resolution = get("Resolution");
     let size = resolution.strip_prefix("Res").and_then(|r| r.split_once('x'));
-    if let Some((w, h)) = size {
+    if all_monitors {
+        l.push("screen mode id:i:2".into());
+        l.push("use multimon:i:1".into());
+    } else if let Some((w, h)) = size {
         l.push("screen mode id:i:1".into());
         l.push(format!("desktopwidth:i:{w}"));
         l.push(format!("desktopheight:i:{h}"));
