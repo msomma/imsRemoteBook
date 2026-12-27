@@ -42,6 +42,7 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
 - RustDesk nel file è `Protocol="IntApp"` con `ExtApp="RustDesk"`: mRemoteNG trasforma in RDP i protocolli
   che non conosce. Usa `plan::protocol`/`kind_of`, mai l'attributo `Protocol` da solo. È AGPL-3.0: si
   avvia soltanto, non si incorpora codice. Server e chiave propri stanno in `UserField` (`server?key=...`).
+- `RubricaControllo` (`plan::CHECK`) è un attributo nostro: mRemoteNG lo ignora e lo perde se salva.
 - GUI in Win32 puro: i toolkit che disegnano da sé finiscono sotto le finestre incorporate.
 - Non copiare codice da mRemoteNG; non aggiungere eseguibili di terzi al repository.
 - Non aggirare gli antivirus (packer, offuscamento, esclusioni): i falsi positivi si segnalano.

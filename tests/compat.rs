@@ -267,7 +267,7 @@ fn rustdesk() {
 #[test]
 fn server_rustdesk() {
     let prop = |label: &str| props::PROPS.iter().find(|p| p.label == label).unwrap();
-    let (protocol, server, key) = (prop("Protocollo"), prop("Server RustDesk"), prop("Chiave del server"));
+    let (protocol, server, key) = (prop("Tipo Protocollo"), prop("Server RustDesk"), prop("Chiave del server"));
     let mut b = Book::parse(BASE, None).unwrap();
     let (uno, due, folder) = (find(&b, "Server Uno"), find(&b, "Desktop Due"), find(&b, "Clienti"));
     b.set(uno, "Hostname", "123456789");
@@ -293,4 +293,25 @@ fn server_rustdesk() {
     assert!(b.inherits(due, "UserField"));
     let b = Book::parse(&b.to_xml(), None).unwrap();
     assert_eq!(plan::rustdesk_args(&b, due, false).unwrap()[1], "987@cartella.test");
+}
+
+#[test]
+fn controllo_per_singolo_host() {
+    use plan::CheckMode::{Auto, Manual, Off};
+    let check = props::PROPS.iter().find(|p| p.key == plan::CHECK).unwrap();
+    let mut b = Book::parse(BASE, None).unwrap();
+    let (uno, due, folder) = (find(&b, "Server Uno"), find(&b, "Desktop Due"), find(&b, "Clienti"));
+    assert_eq!((plan::check_mode(&b, uno, Auto), check.display(&b, uno).as_str()), (Auto, "Predefinito"));
+    assert!(props::apply(&mut b, uno, check, "manuale").unwrap());
+    let mut b = Book::parse(&b.to_xml(), None).unwrap();
+    assert_eq!((plan::check_mode(&b, uno, Auto), plan::check_mode(&b, due, Auto)), (Manual, Auto));
+    // La cartella vale per tutto il contenuto, tranne dove è scelto diversamente.
+    props::apply(&mut b, folder, check, "off").unwrap();
+    assert_eq!((plan::check_mode(&b, uno, Auto), plan::check_mode(&b, due, Auto)), (Manual, Off));
+    assert!(check.from_folder(&b, due) && !check.from_folder(&b, uno));
+    props::apply(&mut b, uno, check, "").unwrap();
+    assert_eq!(check.display(&b, uno), "Disattivato");
+    // Una connessione può restare automatica se il resto è manuale; il disattivato generale vince.
+    props::apply(&mut b, due, check, "auto").unwrap();
+    assert_eq!((plan::check_mode(&b, due, Manual), plan::check_mode(&b, due, Off)), (Auto, Off));
 }

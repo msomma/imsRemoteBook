@@ -260,6 +260,55 @@ pub fn winscp_args(book: &Book, i: usize, password: Option<&str>) -> Result<Vec<
     Ok(a)
 }
 
+/// Attributo nostro, che mRemoteNG ignora: come controllare se il server risponde.
+pub const CHECK: &str = "RubricaControllo";
+
+/// Controllo di raggiungibilità: da solo, solo a richiesta, o mai.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum CheckMode {
+    Auto,
+    Manual,
+    Off,
+}
+
+impl CheckMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "auto" => Self::Auto,
+            "manuale" => Self::Manual,
+            "off" => Self::Off,
+            _ => return None,
+        })
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Manual => "manuale",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// La modalità scelta per la connessione o, risalendo, per la cartella più vicina; `None` se vale
+/// quella generale. Il secondo valore dice se viene da una cartella.
+pub fn check_choice(book: &Book, i: usize) -> (Option<CheckMode>, bool) {
+    let mut at = Some(i);
+    while let Some(n) = at {
+        let mode = CheckMode::parse(book.get(n, CHECK));
+        if mode.is_some() {
+            return (mode, n != i);
+        }
+        at = book.nodes[n].parent;
+    }
+    (None, false)
+}
+
+/// La modalità effettiva. Se il controllo generale è disattivato, lo è ovunque.
+pub fn check_mode(book: &Book, i: usize, general: CheckMode) -> CheckMode {
+    if general == CheckMode::Off { general } else { check_choice(book, i).0.unwrap_or(general) }
+}
+
 /// Dove provare a collegarsi per sapere se il server risponde. `None` se non ha senso: WSL,
 /// host mancante, o server raggiungibile solo attraverso un gateway.
 pub fn probe_target(book: &Book, i: usize) -> Option<(String, u16)> {

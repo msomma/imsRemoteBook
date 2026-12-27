@@ -2,13 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
+use rubrica::plan::CheckMode;
+
 pub struct Settings {
     pub book: Option<PathBuf>,
     pub putty: Option<PathBuf>,
     pub winscp: Option<PathBuf>,
     pub rustdesk: Option<PathBuf>,
-    /// Controlla periodicamente quali server rispondono.
-    pub check: bool,
+    /// Controllo di raggiungibilità; ogni quanti minuti ripetere quello automatico (0: solo all'avvio).
+    pub check: CheckMode,
+    pub check_every: u32,
     /// true: apre un file .rdp con le opzioni della connessione, invece di `mstsc /v:`.
     pub rdp_file: bool,
     /// Barra laterale: nascosta, a destra, larghezza e altezza della configurazione (a 96 dpi).
@@ -20,7 +23,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { book: None, putty: None, winscp: None, rustdesk: None, check: true, rdp_file: false, bar_hidden: false, bar_right: false, bar_width: 370, config_height: 330 }
+        Self { book: None, putty: None, winscp: None, rustdesk: None, check: CheckMode::Auto, check_every: 0, rdp_file: false, bar_hidden: false, bar_right: false, bar_width: 370, config_height: 330 }
     }
 }
 
@@ -50,7 +53,8 @@ impl Settings {
                 "putty" => s.putty = Some(v.into()),
                 "winscp" => s.winscp = Some(v.into()),
                 "rustdesk" => s.rustdesk = Some(v.into()),
-                "controlla_server" => s.check = v == "true",
+                "controlla_server" => s.check = CheckMode::parse(v).unwrap_or(if v == "false" { CheckMode::Off } else { CheckMode::Auto }),
+                "controlla_minuti" => s.check_every = v.parse().unwrap_or(0),
                 "rdp_file" => s.rdp_file = v == "true",
                 "barra_nascosta" => s.bar_hidden = v == "true",
                 "barra_a_destra" => s.bar_right = v == "true",
@@ -66,8 +70,8 @@ impl Settings {
         let Some(path) = path() else { return Ok(()) };
         let show = |p: &Option<PathBuf>| p.as_deref().map_or(String::new(), |p| p.display().to_string());
         let mut text = format!(
-            "controlla_server={}\nrdp_file={}\nbarra_nascosta={}\nbarra_a_destra={}\nbarra_larghezza={}\nconfigurazione_altezza={}\n",
-            self.check, self.rdp_file, self.bar_hidden, self.bar_right, self.bar_width, self.config_height
+            "controlla_server={}\ncontrolla_minuti={}\nrdp_file={}\nbarra_nascosta={}\nbarra_a_destra={}\nbarra_larghezza={}\nconfigurazione_altezza={}\n",
+            self.check.key(), self.check_every, self.rdp_file, self.bar_hidden, self.bar_right, self.bar_width, self.config_height
         );
         for (k, p) in [("file", &self.book), ("putty", &self.putty), ("winscp", &self.winscp), ("rustdesk", &self.rustdesk)] {
             if p.is_some() {

@@ -14,7 +14,7 @@ use std::{
 use rubrica::{
     check::{Checker, Target},
     confcons::{Book, Error},
-    plan::{self, Kind},
+    plan::{self, CheckMode, Kind},
     props::{self, Edit, Prop, PROPS, SSH_KEY},
     storage,
 };
@@ -75,8 +75,21 @@ const INHERIT_ALL: u16 = 46;
 const BROWSE_KEY: u16 = 47;
 const PICK_WINSCP: u16 = 48;
 const PICK_RUSTDESK: u16 = 51;
-const CHECK_ON: u16 = 49;
+const CHECK_MANUAL: u16 = 61;
+const CHECK_OFF: u16 = 62;
+/// Nell'ordine di `props::CHECKS`.
+const HOST_DEFAULT: u16 = 70;
+const HOST_AUTO: u16 = 71;
+const HOST_MANUAL: u16 = 72;
+const HOST_OFF: u16 = 73;
+/// Frequenza del controllo automatico, in minuti. Non meno di 5: molte connessioni a vuoto possono
+/// far scattare le difese di un server (per esempio fail2ban).
+const CHECK_TIMES: &[(u16, u32, &str)] = &[
+    (80, 0, "Automatico: solo all'&avvio"), (81, 5, "Automatico: all'avvio e ogni &5 minuti"), (82, 15, "Automatico: all'avvio e ogni &15 minuti"),
+    (83, 30, "Automatico: all'avvio e ogni &30 minuti"), (84, 60, "Automatico: all'avvio e ogni &ora"),
+];
 const CHECK_NOW: u16 = 50;
+const CHECK_HOST: u16 = 52;
 const BAR_HIDE: u16 = 44;
 const BAR_SIDE: u16 = 45;
 const INHERIT: u16 = 43;
@@ -213,10 +226,6 @@ fn image_for(b: &Book, i: usize) -> i32 {
 
 const REPAINT: u8 = 5;
 
-/// Ogni quanto ricontrollare i server. Non più spesso: molte connessioni a vuoto possono far
-/// scattare le difese di un server (per esempio fail2ban).
-const CHECK_EVERY: Duration = Duration::from_secs(300);
-
 // ---- Avvio -------------------------------------------------------------------------------------
 
 pub fn run() {
@@ -291,22 +300,29 @@ fn menu() -> HMENU {
             (RENAME, "&Rinomina\tF2"), (DELETE, "&Elimina\tCanc"), (0, ""), (SORT, "&Ordina per nome"),
             (0, ""), (COPY_HOST, "Copia &host"), (COPY_USER, "Copia &utente"), (COPY_PASSWORD, "Copia &password"),
         ]),
-        ("&Vista", &[(BAR_HIDE, "&Nascondi la barra laterale\tF9"), (BAR_SIDE, "Barra laterale a &destra"), (0, ""),
-            (CHECK_ON, "Mostra quali server &rispondono"), (CHECK_NOW, "&Controlla adesso\tF6")]),
+        ("&Vista", &[(BAR_HIDE, "&Nascondi la barra laterale\tF9"), (BAR_SIDE, "Barra laterale a &destra")]),
         ("&Sessioni", &[
             (CONNECT, "&Connetti\tInvio"), (CONNECT_NEW, "Connetti in un'&altra scheda"), (CONNECT_WINDOW, "Connetti in una &finestra separata"),
             (CONNECT_MONITORS, "Connetti su tutti i &monitor (RDP)"), (TRANSFER, "&Trasferisci file (SSH, RustDesk)"),
             (0, ""), (RECONNECT, "&Riconnetti"), (FULLSCREEN, "&Schermo intero (RDP)"), (NEXT_TAB, "Scheda s&uccessiva\tCtrl+Tab"), (CLOSE_TAB, "C&hiudi scheda\tCtrl+W"),
             (CLOSE_OTHERS, "Chiudi le &altre schede"),
         ]),
-        ("S&trumenti", &[(PICK_PUTTY, "Scegli &PuTTY..."), (PICK_WINSCP, "Scegli &WinSCP..."), (PICK_RUSTDESK, "Scegli &RustDesk..."), (RDP_FILE, "Finestra separata: usa le &opzioni della connessione (.rdp)")]),
+        ("S&trumenti", &[
+            (CHECK_NOW, "Controlla &adesso quali server rispondono\tF6"), (0, ""),
+            (PICK_PUTTY, "Scegli &PuTTY..."), (PICK_WINSCP, "Scegli &WinSCP..."), (PICK_RUSTDESK, "Scegli &RustDesk..."), (RDP_FILE, "Finestra separata: usa le &opzioni della connessione (.rdp)")]),
         ("&Aiuto", &[(ABOUT, "&Informazioni")]),
     ];
     // SAFETY: menu creati e collegati qui; la finestra ne diventa proprietaria.
     unsafe {
         let m = CreateMenu();
         for (title, entries) in bar {
-            AppendMenuW(m, MF_POPUP, popup(entries) as usize, wide(title).as_ptr());
+            let p = popup(entries);
+            if entries[0].0 == CHECK_NOW {
+                let mut list: Vec<(u16, &str)> = CHECK_TIMES.iter().map(|(id, _, text)| (*id, *text)).collect();
+                list.extend([(0, ""), (CHECK_MANUAL, "&Manuale: solo con F6 o tasto destro"), (CHECK_OFF, "&Disattivato")]);
+                InsertMenuW(p, 0, MF_BYPOSITION | MF_POPUP, popup(&list) as usize, wide("&Controllo di raggiungibilità").as_ptr());
+            }
+            AppendMenuW(m, MF_POPUP, p as usize, wide(title).as_ptr());
         }
         m
     }
@@ -827,7 +843,7 @@ impl App {
 
     /// Pallino da mostrare: 0 nessuno, poi come in `dot_images`.
     fn dot(&self, b: &Book, i: usize) -> u32 {
-        if !self.settings.borrow().check {
+        if plan::check_mode(b, i, self.settings.borrow().check) == CheckMode::Off {
             return 0;
         }
         match plan::probe_target(b, i).map(|t| self.checker.borrow().state.get(&t).copied()) {
@@ -838,17 +854,37 @@ impl App {
         }
     }
 
-    /// Controlla i server: tutti, o solo quello di `node`.
-    fn check_servers(&self, node: Option<usize>) {
+    /// Controlla i server: tutti, o quelli di `node` (anche una cartella). Se non è `asked`
+    /// dall'utente, solo quelli in automatico. Restituisce quanti indirizzi sono.
+    fn check_servers(&self, node: Option<usize>, asked: bool) -> usize {
         let targets: Vec<Target> = {
-            let b = self.book.borrow();
-            let Some(b) = b.as_ref() else { return };
-            let nodes = node.map_or_else(|| b.order(), |n| vec![n]);
-            nodes.into_iter().filter_map(|i| plan::probe_target(b, i)).collect()
+            let (b, general) = (self.book.borrow(), self.settings.borrow().check);
+            let Some(b) = b.as_ref() else { return 0 };
+            let wanted = |i: &usize| match plan::check_mode(b, *i, general) {
+                CheckMode::Auto => true,
+                CheckMode::Manual => asked,
+                CheckMode::Off => false,
+            };
+            let inside = |i: &usize| node.is_none_or(|n| *i == n || b.is_inside(*i, n));
+            let all: HashSet<Target> = b.order().into_iter().filter(inside).filter(wanted).filter_map(|i| plan::probe_target(b, i)).collect();
+            all.into_iter().collect()
         };
+        let count = targets.len();
+        if asked {
+            self.checker.borrow_mut().forget(&targets);
+            self.update_dots(&targets.iter().cloned().collect());
+        }
         self.checker.borrow_mut().start(targets);
-        if node.is_none() {
-            self.next_check.set(Some(Instant::now() + CHECK_EVERY));
+        count
+    }
+
+    fn update_dots(&self, targets: &HashSet<Target>) {
+        let nodes: Vec<usize> = {
+            let b = self.book.borrow();
+            b.as_ref().map_or(Vec::new(), |b| b.order().into_iter().filter(|i| plan::probe_target(b, *i).is_some_and(|t| targets.contains(&t))).collect())
+        };
+        for i in nodes {
+            self.update_item(i);
         }
     }
 
@@ -856,19 +892,24 @@ impl App {
     fn check_tick(&self) {
         let changed = self.checker.borrow_mut().collect();
         if !changed.is_empty() {
-            let nodes: Vec<usize> = {
-                let b = self.book.borrow();
-                b.as_ref().map_or(Vec::new(), |b| b.order().into_iter().filter(|i| plan::probe_target(b, *i).is_some_and(|t| changed.contains(&t))).collect())
-            };
-            for i in nodes {
-                self.update_item(i);
-            }
+            self.update_dots(&changed);
         }
         let due = self.next_check.get().is_some_and(|t| t <= Instant::now());
         // SAFETY: semplice interrogazione.
-        if due && self.settings.borrow().check && unsafe { IsIconic(self.main) } == 0 {
-            self.check_servers(None);
+        if due && unsafe { IsIconic(self.main) } == 0 {
+            self.check_servers(None, false);
+            let every = self.settings.borrow().check_every;
+            self.next_check.set((every > 0).then(|| Instant::now() + Duration::from_secs(every as u64 * 60)));
         }
+    }
+
+    /// Una modalità, o la frequenza, è cambiata nelle opzioni generali.
+    fn check_options(&self, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.settings.borrow_mut());
+        self.next_check.set(Some(Instant::now()));
+        self.menu_state();
+        self.save_settings();
+        self.fill_tree();
     }
 
     fn update_item(&self, node: usize) {
@@ -950,7 +991,7 @@ impl App {
                     rows.push(Row::Category(category));
                 }
                 if !collapsed.contains(category) {
-                    let inherited = if b.inherits(i, p.attr()) { "  (dalla cartella)" } else { "" };
+                    let inherited = if p.from_folder(b, i) { "  (dalla cartella)" } else { "" };
                     cells.push((wide(format!("    {}", p.label)), wide(p.display(b, i) + inherited)));
                     rows.push(Row::Prop(p));
                 }
@@ -1117,8 +1158,12 @@ impl App {
                 self.set_dirty(true);
                 self.update_item(node);
                 self.fill_props();
-                if matches!(prop.key, "Hostname" | "Port" | "Protocol") && self.settings.borrow().check {
-                    self.check_servers(Some(node));
+                if matches!(prop.key, "Hostname" | "Port" | "Protocol") {
+                    self.check_servers(Some(node), false);
+                }
+                if prop.key == plan::CHECK {
+                    self.fill_tree();
+                    self.check_servers(Some(node), false);
                 }
                 if prop.key == SSH_KEY && !value.is_empty() {
                     if let Err(e) = launch::check_key(value) {
@@ -1195,8 +1240,8 @@ impl App {
             if p.key == SSH_KEY {
                 entries.push((BROWSE_KEY, "Scegli il file..."));
             }
-            // Nome e host sono propri di ogni connessione.
-            if !matches!(p.key, "Name" | "Hostname") {
+            // Nome e host sono propri di ogni connessione; il controllo segue già la cartella.
+            if !matches!(p.key, "Name" | "Hostname" | plan::CHECK) {
                 if b.nodes[i].parent.is_some() {
                     entries.push((INHERIT, "Eredita dalla cartella"));
                     on = b.inherits(i, p.attr());
@@ -1207,7 +1252,7 @@ impl App {
             }
         }
         if !entries.is_empty() {
-            self.track(&entries, &[], if on { INHERIT } else { 0 });
+            self.track(&entries, &[], if on { INHERIT } else { 0 }, None);
         }
     }
 
@@ -1553,10 +1598,17 @@ impl App {
     // ---- Comandi ----------------------------------------------------------------------------------
 
     /// Mostra un menu contestuale; `off` elenca le voci disattivate, `tick` quella spuntata.
-    fn track(&self, entries: &[(u16, &str)], off: &[u16], tick: u16) {
+    fn track(&self, entries: &[(u16, &str)], off: &[u16], tick: u16, check: Option<(u16, bool)>) {
         // SAFETY: menu creato e distrutto qui.
         unsafe {
             let m = popup(entries);
+            if let Some((tick, now)) = check {
+                let list: Vec<(u16, &str)> = props::CHECKS.iter().enumerate().map(|(n, (_, l))| (HOST_DEFAULT + n as u16, *l)).collect();
+                AppendMenuW(m, MF_SEPARATOR, 0, null());
+                AppendMenuW(m, if now { MF_STRING } else { MF_GRAYED }, CHECK_HOST as usize, wide("Controlla adesso se risponde").as_ptr());
+                AppendMenuW(m, MF_POPUP, popup(&list) as usize, wide("Controllo di raggiungibilità").as_ptr());
+                CheckMenuItem(m, tick as u32, MF_BYCOMMAND | MF_CHECKED);
+            }
             for id in off {
                 EnableMenuItem(m, *id as u32, MF_BYCOMMAND | MF_GRAYED);
             }
@@ -1573,6 +1625,16 @@ impl App {
     }
 
     fn tree_menu(&self) {
+        // Il controllo non si propone dove non c'è nulla da controllare: (voce scelta, controllabile).
+        let general = self.settings.borrow().check;
+        let check = match (self.book.borrow().as_ref(), self.current.get()) {
+            (Some(b), Some(i)) if general != CheckMode::Off && (b.nodes[i].is_folder || plan::probe_target(b, i).is_some()) => {
+                let own = plan::check_choice(b, i).0.filter(|_| !plan::check_choice(b, i).1);
+                let tick = HOST_DEFAULT + props::CHECKS.iter().position(|(k, _)| *k == own.map_or("", |m| m.key())).unwrap_or(0) as u16;
+                Some((tick, b.nodes[i].is_folder || plan::check_mode(b, i, general) != CheckMode::Off))
+            }
+            _ => None,
+        };
         let connection = matches!((self.book.borrow().as_ref(), self.current.get()), (Some(b), Some(i)) if !b.nodes[i].is_folder);
         let rdp = self.current.get().is_some_and(|i| self.is_rdp(i));
         let edit = [(NEW, "Nuova connessione"), (NEW_FOLDER, "Nuova cartella"), (DUPLICATE, "Duplica"), (RENAME, "Rinomina"), (DELETE, "Elimina")];
@@ -1594,18 +1656,22 @@ impl App {
             if ssh && key {
                 all.push((COPY_AUTHORIZE, "Copia comando per autorizzare la chiave"));
             }
-            self.track(&all, &[], 0);
+            self.track(&all, &[], 0, check);
         } else {
             let mut all = edit.to_vec();
             all.extend([(0, ""), (SORT, "Ordina per nome")]);
             let off: &[u16] = if self.current.get().is_none() { &[DUPLICATE, RENAME, DELETE] } else { &[] };
-            self.track(&all, off, 0);
+            self.track(&all, off, 0, check);
         }
     }
 
     fn menu_state(&self) {
         let (file, (hidden, right)) = (self.settings.borrow().rdp_file, self.bar());
-        for (id, on) in [(RDP_FILE, file), (BAR_HIDE, hidden), (BAR_SIDE, right), (CHECK_ON, self.settings.borrow().check)] {
+        let (check, every) = (self.settings.borrow().check, self.settings.borrow().check_every);
+        let modes = [(CHECK_MANUAL, CheckMode::Manual), (CHECK_OFF, CheckMode::Off)];
+        let times = CHECK_TIMES.iter().map(|(id, m, _)| (*id, *m == every && check == CheckMode::Auto));
+        let all = [(RDP_FILE, file), (BAR_HIDE, hidden), (BAR_SIDE, right)].into_iter().chain(modes.map(|(id, m)| (id, m == check))).chain(times);
+        for (id, on) in all {
             // SAFETY: menu della nostra finestra.
             unsafe { CheckMenuItem(GetMenu(self.main), id as u32, if on { MF_CHECKED } else { MF_UNCHECKED }) };
         }
@@ -1815,23 +1881,30 @@ impl App {
                 };
                 self.report(r);
             }
-            CHECK_ON => {
-                {
-                    let mut s = self.settings.borrow_mut();
-                    s.check = !s.check;
-                }
-                self.next_check.set(Some(Instant::now()));
-                self.menu_state();
-                self.save_settings();
-                self.fill_tree();
+            CHECK_MANUAL => self.check_options(|s| s.check = CheckMode::Manual),
+            CHECK_OFF => self.check_options(|s| s.check = CheckMode::Off),
+            _ if CHECK_TIMES.iter().any(|(t, ..)| *t == id) => {
+                let minutes = CHECK_TIMES.iter().find(|(t, ..)| *t == id).map_or(0, |t| t.1);
+                self.check_options(|s| (s.check, s.check_every) = (CheckMode::Auto, minutes));
             }
-            CHECK_NOW => {
-                if self.settings.borrow().check {
-                    self.check_servers(None);
-                    self.status("Controllo dei server in corso");
-                } else {
-                    self.command(CHECK_ON);
+            HOST_DEFAULT | HOST_AUTO | HOST_MANUAL | HOST_OFF => {
+                self.end_edit(true);
+                if let (Some(i), Some(prop)) = (current, PROPS.iter().find(|p| p.key == plan::CHECK)) {
+                    self.apply(i, prop, props::CHECKS[(id - HOST_DEFAULT) as usize].0);
                 }
+            }
+            CHECK_NOW | CHECK_HOST => {
+                self.end_edit(true);
+                let text = if self.settings.borrow().check == CheckMode::Off {
+                    "Il controllo di raggiungibilità è disattivato: si cambia dal menu Strumenti".to_owned()
+                } else {
+                    match self.check_servers(current.filter(|_| id == CHECK_HOST), true) {
+                        0 => "Nessun server da controllare".to_owned(),
+                        1 => "Controllo di 1 server in corso".to_owned(),
+                        n => format!("Controllo di {n} server in corso"),
+                    }
+                };
+                self.status(&text);
             }
             PICK_WINSCP => {
                 let picked = rfd::FileDialog::new().add_filter("WinSCP", &["exe"]).pick_file();
@@ -2101,7 +2174,7 @@ impl App {
                         self.show_tab(n, false);
                         let rdp = matches!(self.sessions.borrow()[n].content, Content::Rdp(_));
                         let entries = [(RECONNECT, "Riconnetti"), (CONNECT_NEW, "Apri un'altra scheda uguale"), (FULLSCREEN, "Schermo intero"), (0, ""), (CLOSE_TAB, "Chiudi"), (CLOSE_OTHERS, "Chiudi le altre")];
-                        self.track(&entries, if rdp { &[] } else { &[FULLSCREEN] }, 0);
+                        self.track(&entries, if rdp { &[] } else { &[FULLSCREEN] }, 0, None);
                     }
                 }
                 _ => {}

@@ -13,8 +13,11 @@ Avvia `rubrica.exe` e apri il file dal menu File: la volta dopo si riapre da sol
   remoto di Windows a schermo intero, e il server vede ogni schermo separato.
 - **Trasferire file**: tasto destro su una connessione SSH, "Trasferisci file". Apre
   [WinSCP](https://winscp.net) già collegato (va installato, o indicato dal menu Strumenti).
-- **Pallini**: verde pieno se il server risponde, anello rosso se no, grigio se non si sa ancora. Si
-  aggiornano ogni 5 minuti o con F6; si spengono dal menu Vista.
+- **Pallini**: verde pieno se il server risponde, anello rosso se no, grigio se non si sa ancora. Dal
+  menu Strumenti, "Controllo di raggiungibilità", si sceglie quando controllare: *Automatico*
+  (all'avvio e, volendo, ogni tot minuti), *Manuale* (solo con F6 o tasto destro) o *Disattivato*.
+  Con il tasto destro la scelta si cambia per una sola connessione o cartella; mRemoteNG non la
+  conosce e, se salvi il file da lì, si perde.
 - Tasto destro sulla scheda: riconnetti, schermo intero, chiudi. La × o la rotellina la chiudono.
 - **Configurazione**: clicca un valore per modificarlo; tasto destro per ereditarlo dalla cartella.
 - Nell'albero: trascina per spostare, F2 rinomina, Canc elimina, Ctrl+N nuova, Ctrl+D duplica.

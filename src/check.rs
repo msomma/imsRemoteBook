@@ -54,6 +54,13 @@ impl Checker {
         }
     }
 
+    /// Dimentica l'ultimo risultato, così si vede quando arriva quello nuovo.
+    pub fn forget(&mut self, targets: &[Target]) {
+        for t in targets {
+            self.state.remove(t);
+        }
+    }
+
     /// Indirizzi il cui stato è cambiato dall'ultima chiamata.
     pub fn collect(&mut self) -> HashSet<Target> {
         let mut changed = HashSet::new();

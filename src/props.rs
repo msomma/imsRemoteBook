@@ -2,7 +2,7 @@
 
 use crate::{
     confcons::Book,
-    plan::{kind_of, protocol, rustdesk_server, set_protocol, set_rustdesk_server, ssh_key, suggest_rustdesk_server, with_ssh_key, Kind, RUSTDESK},
+    plan::{check_choice, kind_of, protocol, rustdesk_server, set_protocol, set_rustdesk_server, ssh_key, suggest_rustdesk_server, with_ssh_key, Kind, CHECK, RUSTDESK},
 };
 
 pub enum Edit {
@@ -41,6 +41,7 @@ const PROTOCOLS: &[(&str, &str)] = &[
     ("RDP", "RDP"), ("SSH2", "SSH"), ("SSH1", "SSH versione 1"), ("Telnet", "Telnet"), ("Rlogin", "Rlogin"),
     ("RAW", "RAW"), ("HTTP", "HTTP"), ("HTTPS", "HTTPS"), ("WSL", "WSL (questo computer)"), (RUSTDESK, "RustDesk"),
 ];
+pub const CHECKS: &[(&str, &str)] = &[("", "Predefinito"), ("auto", "Automatico"), ("manuale", "Manuale"), ("off", "Disattivato")];
 const RESOLUTIONS: &[(&str, &str)] = &[
     ("FitToWindow", "Adatta alla scheda"), ("SmartSize", "Ridimensiona l'immagine"), ("Fullscreen", "Schermo intero"),
     ("Res1024x768", "1024x768"), ("Res1280x800", "1280x800"), ("Res1280x1024", "1280x1024"), ("Res1366x768", "1366x768"),
@@ -68,12 +69,13 @@ const RD_KEY: &str = "RustDeskKey";
 pub static PROPS: &[Prop] = &[
     p("Schermo", "Name", "Nome", Text, All, "Il nome mostrato nell'albero delle connessioni."),
     p("Schermo", "Descr", "Descrizione", Text, All, "Una nota libera. Si può cercare."),
+    p("Connessione", "Protocol", "Tipo Protocollo", Choice(PROTOCOLS), All, "RDP apre Desktop remoto; SSH, Telnet, Rlogin e RAW aprono PuTTY; HTTP e HTTPS il browser; RustDesk il programma installato."),
     p("Connessione", "Hostname", "Nome host / IP", Text, All, "L'indirizzo a cui connettersi. Per la WSL è il nome della distribuzione, o vuoto per quella predefinita; per RustDesk è l'ID."),
     p("Connessione", "Port", "Porta", Port, All, "La porta del servizio."),
     p("Connessione", "Username", "Nome utente", Text, All, "L'utente con cui accedere."),
     p("Connessione", "Password", "Password", Password, All, "Salvata cifrata nel file di connessioni."),
+    p("Connessione", CHECK, "Raggiungibilità", Choice(CHECKS), All, "Quando controllare se il server risponde: da solo, solo a richiesta o mai. Su una cartella vale per tutto il contenuto."),
     p("Connessione", "Domain", "Dominio", Text, Rdp, "Il dominio Windows dell'utente."),
-    p("Protocollo", "Protocol", "Protocollo", Choice(PROTOCOLS), All, "RDP apre Desktop remoto; SSH, Telnet, Rlogin e RAW aprono PuTTY; HTTP e HTTPS il browser; RustDesk il programma installato."),
     p("Protocollo", "ConnectToConsole", "Sessione console", Bool, Rdp, "Si collega alla sessione amministrativa del server (come mstsc /admin)."),
     p("Protocollo", "UseCredSsp", "Usa CredSSP", Bool, Rdp, "Autenticazione a livello di rete (NLA). Di solito va lasciata attiva."),
     p("Protocollo", "RDPAuthenticationLevel", "Verifica del server", Choice(AUTH), Rdp, "Cosa fare se il certificato del server non è verificabile."),
@@ -125,9 +127,15 @@ impl Prop {
             SSH_KEY => ssh_key(book, i).unwrap_or_default(),
             RD_SERVER => rustdesk_server(book, i).0.to_owned(),
             RD_KEY => rustdesk_server(book, i).1.to_owned(),
+            CHECK => check_choice(book, i).0.map_or("", |m| m.key()).to_owned(),
             "Protocol" => protocol(book, i).to_owned(),
             k => book.get(i, k).to_owned(),
         }
+    }
+
+    /// Il valore mostrato viene da una cartella.
+    pub fn from_folder(&self, book: &Book, i: usize) -> bool {
+        if self.key == CHECK { check_choice(book, i).1 } else { book.inherits(i, self.attr()) }
     }
 
     pub fn applies(&self, book: &Book, i: usize) -> bool {
