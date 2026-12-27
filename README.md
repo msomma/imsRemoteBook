@@ -1,1 +1,67 @@
 # imsRemoteBook
+
+[Italiano](README.it.md)
+
+Free and open source remote connection manager for Windows, written in Rust: RDP, SSH, WSL and
+RustDesk in one place. It reads and writes mRemoteNG `confCons.xml` files, with the connection tree
+and configuration on the left and sessions in tabs on the right.
+
+The user interface is currently in Italian only.
+
+## Features
+
+- **RDP** in a tab, or full screen on all monitors through the Windows client.
+- **SSH, Telnet, Rlogin, RAW** through PuTTY, inside a tab. PuTTY is not included: imsRemoteBook uses
+  PuTTYNG if mRemoteNG is installed, otherwise PuTTY 0.77 or later. You can also place `PuTTYNG.exe`
+  or `putty.exe` next to `imsRemoteBook.exe`.
+- **WSL** in a tab, for any installed distribution.
+- **RustDesk**: opens the installed client on the right ID, with your own server and key if you
+  self-host. Passwords are not passed to it, because RustDesk only accepts them on the command line.
+- **File transfer** with [WinSCP](https://winscp.net) for SSH, or with RustDesk.
+- **SSH keys** (`.ppk`), per connection or for a whole folder.
+- **Reachability check**: automatic, manual or off, in general or per host and folder.
+- Folders with inherited properties, search, drag and drop, and a sidebar you can move or hide.
+
+## Your connection file
+
+- Supported: format versions 2.6 to 2.9 with AES/GCM encryption, the default. DPAPI-protected files
+  are not supported.
+- Before every save, the previous version is copied next to the file (the last 20 are kept).
+- Properties that imsRemoteBook does not show are left untouched.
+- A `confCons.xml` without its own password is encrypted with a publicly known key: anyone who has the
+  file can read its passwords. Never attach it to an issue.
+
+Not supported: VNC, SSH tunnels between connections, and credentials from external services.
+
+## Security
+
+- No telemetry and no automatic updates. The program only contacts the servers in your file. The
+  reachability check opens and closes a TCP connection without sending anything, which may show up in
+  server logs.
+- Passwords are decrypted only when needed and never appear on a command line. PuTTY and WinSCP read
+  them from a pipe restricted to your user, the RDP control receives them in memory, and `mstsc` reads
+  them from Windows Credential Manager, from which they are then removed.
+- The executable is not signed yet, so Windows or your antivirus may flag it. Published releases are
+  built by GitHub Actions from this source code, with SHA-256 checksums.
+
+## Building
+
+On Windows, with the Visual Studio C++ build tools: `cargo build --release`.
+
+From Linux or WSL (Ubuntu/Debian):
+
+```bash
+sudo apt install gcc-mingw-w64-x86-64
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+The program is `target/x86_64-pc-windows-gnu/release/imsRemoteBook.exe`. Run the tests with
+`cargo test`.
+
+## License
+
+GPL-2.0-or-later, see `LICENSE`. This is an independent project, not affiliated with or endorsed by
+mRemoteNG, PuTTY, WinSCP, RustDesk or Microsoft. Thanks to
+[mRemoteNG](https://github.com/mRemoteNG/mRemoteNG) for the file format, the interface concept and the
+icon style.

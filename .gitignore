@@ -1,0 +1,5 @@
+/target
+# I file di connessioni veri contengono credenziali: mai nel repository.
+*.xml
+!/tests/fixtures/*.xml
+/dist

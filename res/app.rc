@@ -1,0 +1,41 @@
+#pragma code_page(65001)
+#include <windows.h>
+1 ICON "app.ico"
+1 24 "app.manifest"
+
+100 DIALOGEX 0, 0, 220, 72
+STYLE DS_MODALFRAME | DS_CENTER | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "File protetto"
+FONT 9, "Segoe UI"
+BEGIN
+  LTEXT "", 101, 8, 8, 204, 10
+  EDITTEXT 102, 8, 22, 204, 13, ES_PASSWORD | ES_AUTOHSCROLL
+  DEFPUSHBUTTON "Apri", IDOK, 106, 48, 50, 15
+  PUSHBUTTON "Annulla", IDCANCEL, 162, 48, 50, 15
+END
+
+// La versione deve coincidere con Cargo.toml: lo controlla tests/compat.rs.
+1 VERSIONINFO
+FILEVERSION 0,5,0,0
+PRODUCTVERSION 0,5,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041004B0"
+    BEGIN
+      VALUE "FileDescription", "imsRemoteBook - remote connection manager"
+      VALUE "FileVersion", "0.5.0"
+      VALUE "InternalName", "imsRemoteBook"
+      VALUE "LegalCopyright", "Licenza GPL-2.0-or-later"
+      VALUE "OriginalFilename", "imsRemoteBook.exe"
+      VALUE "ProductName", "imsRemoteBook"
+      VALUE "ProductVersion", "0.5.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x410, 1200
+  END
+END
