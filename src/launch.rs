@@ -23,7 +23,7 @@ use crate::{
 /// Avvia la connessione e restituisce il messaggio per la barra di stato.
 pub fn connect(book: &Book, i: usize, settings: &Settings, all_monitors: bool) -> Result<String, String> {
     let name = book.get(i, "Name");
-    let protocol = book.get(i, "Protocol");
+    let protocol = plan::protocol(book, i);
     match plan::kind(protocol) {
         Some(Kind::Rdp) if settings.rdp_file => rdp_with_file(book, i, all_monitors),
         Some(Kind::Rdp) => rdp_direct(book, i, all_monitors),
@@ -45,6 +45,7 @@ pub fn connect(book: &Book, i: usize, settings: &Settings, all_monitors: bool) -
                 .map_err(|e| format!("La WSL non parte: {e}"))?;
             Ok(format!("{name}: WSL avviata"))
         }
+        Some(Kind::RustDesk) => rustdesk(book, i, settings, false),
         None => Err(format!("Protocollo {protocol} non supportato")),
     }
 }
@@ -65,6 +66,20 @@ pub fn wsl(book: &Book, i: usize) -> Result<Child, String> {
         return Err("La WSL non è installata su questo computer".into());
     }
     Command::new(system32("conhost.exe")).arg(wsl_path()).args(args).spawn().map_err(|e| format!("La WSL non parte: {e}"))
+}
+
+/// Apre RustDesk sull'ID della connessione, o la sua finestra dei file.
+pub fn rustdesk(book: &Book, i: usize, settings: &Settings, files: bool) -> Result<String, String> {
+    let args = plan::rustdesk_args(book, i, files)?;
+    let exe = settings.find_rustdesk().ok_or("RustDesk non trovato: installalo da rustdesk.com o indicalo dal menu Strumenti")?;
+    Command::new(&exe).args(args).spawn().map_err(|e| format!("RustDesk non parte: {e}"))?;
+    let hint = if book.get(i, "Password").is_empty() { "" } else { " - se chiede la password: tasto destro, Copia password" };
+    Ok(format!("{}: RustDesk avviato{hint}", book.get(i, "Name")))
+}
+
+/// Trasferimento file, con il programma adatto alla connessione.
+pub fn transfer(book: &Book, i: usize, settings: &Settings) -> Result<String, String> {
+    if plan::kind_of(book, i) == Some(Kind::RustDesk) { rustdesk(book, i, settings, true) } else { winscp(book, i, settings) }
 }
 
 /// Controlla che la chiave ci sia e che sia nel formato di PuTTY.

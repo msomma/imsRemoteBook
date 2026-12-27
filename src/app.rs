@@ -74,6 +74,7 @@ const ABOUT: u16 = 42;
 const INHERIT_ALL: u16 = 46;
 const BROWSE_KEY: u16 = 47;
 const PICK_WINSCP: u16 = 48;
+const PICK_RUSTDESK: u16 = 51;
 const CHECK_ON: u16 = 49;
 const CHECK_NOW: u16 = 50;
 const BAR_HIDE: u16 = 44;
@@ -199,12 +200,13 @@ fn message(parent: HWND, text: &str, flags: u32) -> i32 {
     unsafe { MessageBoxW(parent, wide(text).as_ptr(), wide("Rubrica").as_ptr(), flags) }
 }
 
-fn image_for(protocol: &str) -> i32 {
-    match plan::kind(protocol) {
+fn image_for(b: &Book, i: usize) -> i32 {
+    match plan::kind_of(b, i) {
         Some(Kind::Rdp) => 2,
         Some(Kind::Putty(_)) => 3,
         Some(Kind::Web(_)) => 0,
         Some(Kind::Wsl) => 5,
+        Some(Kind::RustDesk) => 6,
         None => 4,
     }
 }
@@ -293,11 +295,11 @@ fn menu() -> HMENU {
             (CHECK_ON, "Mostra quali server &rispondono"), (CHECK_NOW, "&Controlla adesso\tF6")]),
         ("&Sessioni", &[
             (CONNECT, "&Connetti\tInvio"), (CONNECT_NEW, "Connetti in un'&altra scheda"), (CONNECT_WINDOW, "Connetti in una &finestra separata"),
-            (CONNECT_MONITORS, "Connetti su tutti i &monitor (RDP)"), (TRANSFER, "&Trasferisci file (SSH)"),
+            (CONNECT_MONITORS, "Connetti su tutti i &monitor (RDP)"), (TRANSFER, "&Trasferisci file (SSH, RustDesk)"),
             (0, ""), (RECONNECT, "&Riconnetti"), (FULLSCREEN, "&Schermo intero (RDP)"), (NEXT_TAB, "Scheda s&uccessiva\tCtrl+Tab"), (CLOSE_TAB, "C&hiudi scheda\tCtrl+W"),
             (CLOSE_OTHERS, "Chiudi le &altre schede"),
         ]),
-        ("S&trumenti", &[(PICK_PUTTY, "Scegli &PuTTY..."), (PICK_WINSCP, "Scegli &WinSCP..."), (RDP_FILE, "Finestra separata: usa le &opzioni della connessione (.rdp)")]),
+        ("S&trumenti", &[(PICK_PUTTY, "Scegli &PuTTY..."), (PICK_WINSCP, "Scegli &WinSCP..."), (PICK_RUSTDESK, "Scegli &RustDesk..."), (RDP_FILE, "Finestra separata: usa le &opzioni della connessione (.rdp)")]),
         ("&Aiuto", &[(ABOUT, "&Informazioni")]),
     ];
     // SAFETY: menu creati e collegati qui; la finestra ne diventa proprietaria.
@@ -473,7 +475,7 @@ impl App {
 
     /// 0 mondo, 1 cartella, 2 Desktop remoto, 3 PuTTY, 4 sconosciuto. Usa le icone dei programmi.
     unsafe fn load_images(&self) -> HIMAGELIST {
-        let list = ImageList_Create(self.px(16), self.px(16), ILC_COLOR32 | ILC_MASK, 6, 0);
+        let list = ImageList_Create(self.px(16), self.px(16), ILC_COLOR32 | ILC_MASK, 7, 0);
         let stock = |id| {
             let mut i: SHSTOCKICONINFO = std::mem::zeroed();
             i.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
@@ -487,8 +489,8 @@ impl App {
             }
             if icon.is_null() { stock(SIID_APPLICATION) } else { icon }
         };
-        let putty = self.settings.borrow().find_putty();
-        for icon in [stock(SIID_WORLD), stock(SIID_FOLDER), of_exe(Some(launch::mstsc_path())), of_exe(putty), stock(SIID_DOCNOASSOC), of_exe(Some(launch::wsl_path()))] {
+        let (putty, rustdesk) = (self.settings.borrow().find_putty(), self.settings.borrow().find_rustdesk());
+        for icon in [stock(SIID_WORLD), stock(SIID_FOLDER), of_exe(Some(launch::mstsc_path())), of_exe(putty), stock(SIID_DOCNOASSOC), of_exe(Some(launch::wsl_path())), of_exe(rustdesk)] {
             let icon = if icon.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { icon };
             ImageList_ReplaceIcon(list, -1, icon);
             DestroyIcon(icon);
@@ -749,7 +751,7 @@ impl App {
                     node: i,
                     parent: b.nodes[i].parent,
                     text: wide(b.get(i, "Name")),
-                    image: if b.nodes[i].is_folder { 1 } else { image_for(b.get(i, "Protocol")) },
+                    image: if b.nodes[i].is_folder { 1 } else { image_for(b, i) },
                     open: b.nodes[i].is_folder && (filtered || b.nodes[i].expanded),
                     bold: live.contains(&i),
                     dot: self.dot(b, i),
@@ -873,7 +875,7 @@ impl App {
         let info = {
             let b = self.book.borrow();
             let Some(b) = b.as_ref() else { return };
-            (wide(b.get(node, "Name")), if b.nodes[node].is_folder { 1 } else { image_for(b.get(node, "Protocol")) }, self.dot(b, node))
+            (wide(b.get(node, "Name")), if b.nodes[node].is_folder { 1 } else { image_for(b, node) }, self.dot(b, node))
         };
         let bold = self.sessions.borrow().iter().any(|s| s.node == node);
         let Some(h) = self.items.borrow().get(&node).copied() else { return };
@@ -1228,10 +1230,9 @@ impl App {
             if b.nodes[node].is_folder {
                 return;
             }
-            let web = matches!(plan::kind(b.get(node, "Protocol")), Some(Kind::Web(_)) | None);
-            // Prima di aprire una scheda vuota, controlla che l'indirizzo ci sia.
-            let ready = if plan::kind(b.get(node, "Protocol")) == Some(Kind::Wsl) { Ok(()) } else { plan::host(b, node).map(|_| ()) };
-            ready.map(|_| (b.get(node, "Name").to_owned(), web))
+            // Browser e RustDesk hanno una finestra propria.
+            let web = matches!(plan::kind_of(b, node), Some(Kind::Web(_) | Kind::RustDesk) | None);
+            plan::check_address(b, node).map(|_| (b.get(node, "Name").to_owned(), web))
         };
         let (title, web) = match info {
             Ok(i) => i,
@@ -1343,7 +1344,7 @@ impl App {
     }
 
     fn is_rdp(&self, node: usize) -> bool {
-        self.book.borrow().as_ref().is_some_and(|b| !b.nodes[node].is_folder && plan::kind(b.get(node, "Protocol")) == Some(Kind::Rdp))
+        self.book.borrow().as_ref().is_some_and(|b| !b.nodes[node].is_folder && plan::kind_of(b, node) == Some(Kind::Rdp))
     }
 
     fn connect_window(&self, node: usize, all_monitors: bool) {
@@ -1580,11 +1581,11 @@ impl App {
             if rdp {
                 all.push((CONNECT_MONITORS, "Connetti su tutti i monitor"));
             }
-            let (ssh, key) = match (self.book.borrow().as_ref(), self.current.get()) {
-                (Some(b), Some(i)) => (plan::is_ssh(b, i), plan::ssh_key(b, i).is_some()),
-                _ => (false, false),
+            let (ssh, rustdesk, key) = match (self.book.borrow().as_ref(), self.current.get()) {
+                (Some(b), Some(i)) => (plan::is_ssh(b, i), plan::kind_of(b, i) == Some(Kind::RustDesk), plan::ssh_key(b, i).is_some()),
+                _ => (false, false, false),
             };
-            if ssh {
+            if ssh || rustdesk {
                 all.push((TRANSFER, "Trasferisci file"));
             }
             all.push((0, ""));
@@ -1809,8 +1810,8 @@ impl App {
             TRANSFER => {
                 self.end_edit(true);
                 let r = match (self.book.borrow().as_ref(), current) {
-                    (Some(b), Some(c)) if !b.nodes[c].is_folder => launch::winscp(b, c, &self.settings.borrow()),
-                    _ => Err("Scegli prima una connessione SSH".into()),
+                    (Some(b), Some(c)) if !b.nodes[c].is_folder => launch::transfer(b, c, &self.settings.borrow()),
+                    _ => Err("Scegli prima una connessione SSH o RustDesk".into()),
                 };
                 self.report(r);
             }
@@ -1837,6 +1838,14 @@ impl App {
                 if let Some(p) = picked {
                     self.status(&format!("WinSCP: {}", p.display()));
                     self.settings.borrow_mut().winscp = Some(p);
+                    self.save_settings();
+                }
+            }
+            PICK_RUSTDESK => {
+                let picked = rfd::FileDialog::new().add_filter("RustDesk", &["exe"]).pick_file();
+                if let Some(p) = picked {
+                    self.status(&format!("RustDesk: {}", p.display()));
+                    self.settings.borrow_mut().rustdesk = Some(p);
                     self.save_settings();
                 }
             }

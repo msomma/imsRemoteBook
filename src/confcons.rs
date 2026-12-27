@@ -491,7 +491,7 @@ impl Book {
             let text = if n.is_folder {
                 path.clone()
             } else {
-                let more = ["Hostname", "Username", "Descr", "Protocol"].map(|k| self.get(i, k));
+                let more = ["Hostname", "Username", "Descr", "Protocol", "ExtApp"].map(|k| self.get(i, k));
                 format!("{path}\n{}", more.join("\n").to_lowercase())
             };
             paths[i] = path;

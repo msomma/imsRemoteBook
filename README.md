@@ -39,6 +39,10 @@ Se un altro programma ha cambiato il file nel frattempo, viene chiesto prima di 
   usa invece `mstsc`.
 - **WSL**: il terminale Linux di questo computer. Nel nome host va il nome della distribuzione, o
   niente per quella predefinita.
+- **RustDesk**: apre il programma installato, in una finestra propria. Nel nome host va l'ID; con il
+  tasto destro c'è anche "Trasferisci file". La password non viene passata, perché RustDesk la accetta
+  solo sulla riga di comando: falla ricordare a RustDesk, o incollala con "Copia password". Nel file è
+  un'applicazione esterna di nome `RustDesk`, che mRemoteNG conserva.
 - **HTTP/HTTPS**: il browser predefinito.
 
 ## Chiavi SSH
@@ -91,6 +95,6 @@ Il programma è `target/x86_64-pc-windows-gnu/release/rubrica.exe`. Prove: `carg
 
 ## Licenza
 
-GPL-2.0-or-later, vedi `LICENSE`. Progetto indipendente: non è affiliato a mRemoteNG, a PuTTY o a
-Microsoft, né approvato da loro. Grazie a [mRemoteNG](https://github.com/mRemoteNG/mRemoteNG), da cui
+GPL-2.0-or-later, vedi `LICENSE`. Progetto indipendente: non è affiliato a mRemoteNG, a PuTTY, a
+RustDesk o a Microsoft, né approvato da loro. Grazie a [mRemoteNG](https://github.com/mRemoteNG/mRemoteNG), da cui
 vengono il formato del file, l'idea dell'interfaccia e lo stile dell'icona.

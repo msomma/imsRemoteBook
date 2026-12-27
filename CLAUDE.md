@@ -21,7 +21,8 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
   WinSCP e WSL, chiavi SSH, file .rdp), `check` (quali server rispondono), `storage` (salvataggio
   atomico e copie `.bak`).
 - `src/main.rs`: programma Windows. `app` (finestra, albero, configurazione, schede), `session` (una
-  scheda), `rdp` e `com` (controllo ActiveX mstscax), `launch` (PuTTY, mstsc, WinSCP, WSL), `settings`, `win`
+  scheda), `rdp` e `com` (controllo ActiveX mstscax), `launch` (PuTTY, mstsc, WinSCP, WSL,
+  RustDesk), `settings`, `win`
   (credenziali, pipe, appunti).
 
 ## Regole
@@ -38,6 +39,9 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
 - Il controllo RDP si distrugge solo a disconnessione avvenuta (elenco `closing`).
 - "Chiave SSH" (`props::SSH_KEY`) non è un attributo del file: è `-i` dentro `SSHOptions`, così il file
   resta compatibile con mRemoteNG. Per l'ereditarietà usa `Prop::attr()`, non `key`.
+- RustDesk nel file è `Protocol="IntApp"` con `ExtApp="RustDesk"`: mRemoteNG trasforma in RDP i protocolli
+  che non conosce. Usa `plan::protocol`/`kind_of`, mai l'attributo `Protocol` da solo. È AGPL-3.0: si
+  avvia soltanto, non si incorpora codice.
 - GUI in Win32 puro: i toolkit che disegnano da sé finiscono sotto le finestre incorporate.
 - Non copiare codice da mRemoteNG; non aggiungere eseguibili di terzi al repository.
 - Non aggirare gli antivirus (packer, offuscamento, esclusioni): i falsi positivi si segnalano.
@@ -51,6 +55,6 @@ Un tag `vX.Y.Z` fa compilare e pubblicare la release da `.github/workflows/build
 
 - Provato sotto Wine con un controllo RDP finto. L'RDP in scheda con il vero `mstscax` è da
   confermare su Windows. Lo stesso per la scheda WSL, provata con un `wsl.exe` finto. WinSCP e PuTTY
-  sono stati provati veri, contro un server SSH locale.
+  sono stati provati veri, contro un server SSH locale. RustDesk solo con un eseguibile finto.
 - L'exe 0.2.0 non firmato è stato segnalato da un antivirus: nome del rilevamento da accertare.
 - Obiettivo: firma gratuita con SignPath Foundation (https://signpath.org/terms.html).

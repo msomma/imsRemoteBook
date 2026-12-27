@@ -2,7 +2,7 @@
 
 use crate::{
     confcons::Book,
-    plan::{kind, ssh_key, with_ssh_key, Kind},
+    plan::{kind_of, protocol, set_protocol, ssh_key, with_ssh_key, Kind, RUSTDESK},
 };
 
 pub enum Edit {
@@ -38,7 +38,7 @@ use For::*;
 
 const PROTOCOLS: &[(&str, &str)] = &[
     ("RDP", "RDP"), ("SSH2", "SSH"), ("SSH1", "SSH versione 1"), ("Telnet", "Telnet"), ("Rlogin", "Rlogin"),
-    ("RAW", "RAW"), ("HTTP", "HTTP"), ("HTTPS", "HTTPS"), ("WSL", "WSL (questo computer)"),
+    ("RAW", "RAW"), ("HTTP", "HTTP"), ("HTTPS", "HTTPS"), ("WSL", "WSL (questo computer)"), (RUSTDESK, "RustDesk"),
 ];
 const RESOLUTIONS: &[(&str, &str)] = &[
     ("FitToWindow", "Adatta alla scheda"), ("SmartSize", "Ridimensiona l'immagine"), ("Fullscreen", "Schermo intero"),
@@ -63,12 +63,12 @@ pub const SSH_KEY: &str = "SSHKey";
 pub static PROPS: &[Prop] = &[
     p("Schermo", "Name", "Nome", Text, All, "Il nome mostrato nell'albero delle connessioni."),
     p("Schermo", "Descr", "Descrizione", Text, All, "Una nota libera. Si può cercare."),
-    p("Connessione", "Hostname", "Nome host / IP", Text, All, "L'indirizzo a cui connettersi. Per la WSL è il nome della distribuzione, o vuoto per quella predefinita."),
+    p("Connessione", "Hostname", "Nome host / IP", Text, All, "L'indirizzo a cui connettersi. Per la WSL è il nome della distribuzione, o vuoto per quella predefinita; per RustDesk è l'ID."),
     p("Connessione", "Port", "Porta", Port, All, "La porta del servizio."),
     p("Connessione", "Username", "Nome utente", Text, All, "L'utente con cui accedere."),
     p("Connessione", "Password", "Password", Password, All, "Salvata cifrata nel file di connessioni."),
     p("Connessione", "Domain", "Dominio", Text, Rdp, "Il dominio Windows dell'utente."),
-    p("Protocollo", "Protocol", "Protocollo", Choice(PROTOCOLS), All, "RDP apre Desktop remoto; SSH, Telnet, Rlogin e RAW aprono PuTTY; HTTP e HTTPS il browser."),
+    p("Protocollo", "Protocol", "Protocollo", Choice(PROTOCOLS), All, "RDP apre Desktop remoto; SSH, Telnet, Rlogin e RAW aprono PuTTY; HTTP e HTTPS il browser; RustDesk il programma installato."),
     p("Protocollo", "ConnectToConsole", "Sessione console", Bool, Rdp, "Si collega alla sessione amministrativa del server (come mstsc /admin)."),
     p("Protocollo", "UseCredSsp", "Usa CredSSP", Bool, Rdp, "Autenticazione a livello di rete (NLA). Di solito va lasciata attiva."),
     p("Protocollo", "RDPAuthenticationLevel", "Verifica del server", Choice(AUTH), Rdp, "Cosa fare se il certificato del server non è verificabile."),
@@ -101,15 +101,19 @@ impl Prop {
 
     /// Il valore da modificare (non per le password).
     pub fn value(&self, book: &Book, i: usize) -> String {
-        if self.key == SSH_KEY { ssh_key(book, i).unwrap_or_default() } else { book.get(i, self.key).to_owned() }
+        match self.key {
+            SSH_KEY => ssh_key(book, i).unwrap_or_default(),
+            "Protocol" => protocol(book, i).to_owned(),
+            k => book.get(i, k).to_owned(),
+        }
     }
 
     pub fn applies(&self, book: &Book, i: usize) -> bool {
         match self.only {
             All => true,
             _ if book.nodes[i].is_folder => true,
-            Rdp => kind(book.get(i, "Protocol")) == Some(Kind::Rdp),
-            Putty => matches!(kind(book.get(i, "Protocol")), Some(Kind::Putty(_))),
+            Rdp => kind_of(book, i) == Some(Kind::Rdp),
+            Putty => matches!(kind_of(book, i), Some(Kind::Putty(_))),
         }
     }
 
@@ -186,6 +190,8 @@ pub fn apply(book: &mut Book, i: usize, prop: &Prop, value: &str) -> Result<bool
             if let (true, Some(new)) = (default_port(book.get(i, "Protocol")) == Some(book.get(i, "Port")), default_port(value)) {
                 book.set(i, "Port", new);
             }
+            set_protocol(book, i, value);
+            return Ok(true);
         }
         _ => {}
     }

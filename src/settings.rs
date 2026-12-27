@@ -6,6 +6,7 @@ pub struct Settings {
     pub book: Option<PathBuf>,
     pub putty: Option<PathBuf>,
     pub winscp: Option<PathBuf>,
+    pub rustdesk: Option<PathBuf>,
     /// Controlla periodicamente quali server rispondono.
     pub check: bool,
     /// true: apre un file .rdp con le opzioni della connessione, invece di `mstsc /v:`.
@@ -19,7 +20,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { book: None, putty: None, winscp: None, check: true, rdp_file: false, bar_hidden: false, bar_right: false, bar_width: 370, config_height: 330 }
+        Self { book: None, putty: None, winscp: None, rustdesk: None, check: true, rdp_file: false, bar_hidden: false, bar_right: false, bar_width: 370, config_height: 330 }
     }
 }
 
@@ -48,6 +49,7 @@ impl Settings {
                 "file" => s.book = Some(v.into()),
                 "putty" => s.putty = Some(v.into()),
                 "winscp" => s.winscp = Some(v.into()),
+                "rustdesk" => s.rustdesk = Some(v.into()),
                 "controlla_server" => s.check = v == "true",
                 "rdp_file" => s.rdp_file = v == "true",
                 "barra_nascosta" => s.bar_hidden = v == "true",
@@ -67,7 +69,7 @@ impl Settings {
             "controlla_server={}\nrdp_file={}\nbarra_nascosta={}\nbarra_a_destra={}\nbarra_larghezza={}\nconfigurazione_altezza={}\n",
             self.check, self.rdp_file, self.bar_hidden, self.bar_right, self.bar_width, self.config_height
         );
-        for (k, p) in [("file", &self.book), ("putty", &self.putty), ("winscp", &self.winscp)] {
+        for (k, p) in [("file", &self.book), ("putty", &self.putty), ("winscp", &self.winscp), ("rustdesk", &self.rustdesk)] {
             if p.is_some() {
                 text += &format!("{k}={}\n", show(p));
             }
@@ -93,6 +95,18 @@ impl Settings {
             in_dir("ProgramFiles(x86)", "WinSCP\\WinSCP.exe"),
             in_dir("ProgramFiles", "WinSCP\\WinSCP.exe"),
             in_dir("LOCALAPPDATA", "Programs\\WinSCP\\WinSCP.exe"),
+        ])
+    }
+
+    pub fn find_rustdesk(&self) -> Option<PathBuf> {
+        let in_dir = |var: &str| env_dir(var).map(|d| d.join("RustDesk\\rustdesk.exe"));
+        // L'ultima è dove si estrae la versione portatile.
+        first_file([
+            self.rustdesk.clone(),
+            exe_dir().map(|d| d.join("rustdesk.exe")),
+            in_dir("ProgramFiles"),
+            in_dir("ProgramFiles(x86)"),
+            in_dir("LOCALAPPDATA"),
         ])
     }
 

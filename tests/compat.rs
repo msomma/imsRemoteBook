@@ -144,10 +144,11 @@ fn file_reale() {
             no_host += 1;
             continue;
         }
-        launch += match plan::kind(b.get(i, "Protocol")) {
+        launch += match plan::kind_of(&b, i) {
             Some(plan::Kind::Rdp) => plan::mstsc_args(&b, i, false).is_ok() && plan::rdp_file(&b, i, None, "", false).is_ok(),
             Some(plan::Kind::Putty(_)) => plan::putty_args(&b, i, None).is_ok(),
             Some(plan::Kind::Wsl) => plan::wsl_args(&b, i).is_ok(),
+            Some(plan::Kind::RustDesk) => plan::rustdesk_args(&b, i, false).is_ok(),
             Some(plan::Kind::Web(_)) => plan::host(&b, i).is_ok(),
             None => false,
         } as usize;
@@ -231,4 +232,34 @@ fn server_che_rispondono() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert_eq!((c.state[&a], c.state[&z]), (true, false));
+}
+
+#[test]
+fn rustdesk() {
+    let protocol = props::PROPS.iter().find(|p| p.key == "Protocol").unwrap();
+    let mut b = Book::parse(BASE, None).unwrap();
+    let (uno, folder) = (find(&b, "Server Uno"), find(&b, "Clienti"));
+    assert!(props::apply(&mut b, uno, protocol, "RustDesk").unwrap());
+    assert!(!props::apply(&mut b, uno, protocol, "RustDesk").unwrap());
+    b.set(uno, "Hostname", "123 456 789");
+    // Nel file resta un protocollo che mRemoteNG conosce.
+    let mut b = Book::parse(&b.to_xml(), None).unwrap();
+    assert_eq!((b.get(uno, "Protocol"), b.get(uno, "ExtApp"), protocol.display(&b, uno).as_str()), ("IntApp", "RustDesk", "RustDesk"));
+    assert_eq!(plan::rustdesk_args(&b, uno, false).unwrap(), ["--connect", "123456789"]);
+    assert_eq!(plan::rustdesk_args(&b, uno, true).unwrap(), ["--file-transfer", "123456789"]);
+    assert_eq!(plan::probe_target(&b, uno), None);
+    for bad in ["", "--password", "1 & calc", "1\"2"] {
+        b.set(uno, "Hostname", bad);
+        assert!(plan::check_address(&b, uno).is_err(), "{bad}");
+    }
+    // Un'altra applicazione esterna non è RustDesk.
+    b.set(uno, "ExtApp", "Altro");
+    assert_eq!(plan::kind_of(&b, uno), None);
+    // Ereditato dalla cartella, e poi tolto.
+    b.set(uno, "ExtApp", "");
+    props::apply(&mut b, folder, protocol, "RustDesk").unwrap();
+    b.set_inherit(uno, "Protocol", true);
+    assert_eq!(plan::kind_of(&b, uno), Some(plan::Kind::RustDesk));
+    props::apply(&mut b, uno, protocol, "SSH2").unwrap();
+    assert!(plan::is_ssh(&b, uno));
 }

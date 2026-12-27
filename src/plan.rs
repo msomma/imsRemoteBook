@@ -8,6 +8,35 @@ pub enum Kind {
     Putty(&'static str),
     Web(&'static str),
     Wsl,
+    RustDesk,
+}
+
+/// Il protocollo da mostrare e usare. mRemoteNG non conosce RustDesk e trasformerebbe in RDP un
+/// protocollo ignoto: nel file è quindi un'applicazione esterna (`IntApp`) di nome RustDesk.
+pub fn protocol(book: &Book, i: usize) -> &str {
+    let p = book.get(i, "Protocol");
+    if p != "IntApp" {
+        return p;
+    }
+    let mut owner = i;
+    while book.inherits(owner, "Protocol") {
+        owner = book.nodes[owner].parent.unwrap();
+    }
+    let app = [i, owner].map(|n| book.get(n, "ExtApp")).into_iter().find(|a| !a.is_empty());
+    if app.is_some_and(|a| a.eq_ignore_ascii_case(RUSTDESK)) { RUSTDESK } else { p }
+}
+
+pub fn set_protocol(book: &mut Book, i: usize, protocol: &str) {
+    if protocol == RUSTDESK {
+        book.set(i, "ExtApp", RUSTDESK);
+    }
+    book.set(i, "Protocol", if protocol == RUSTDESK { "IntApp" } else { protocol });
+}
+
+pub const RUSTDESK: &str = "RustDesk";
+
+pub fn kind_of(book: &Book, i: usize) -> Option<Kind> {
+    kind(protocol(book, i))
 }
 
 pub fn kind(protocol: &str) -> Option<Kind> {
@@ -20,6 +49,7 @@ pub fn kind(protocol: &str) -> Option<Kind> {
         "HTTP" => Kind::Web("http"),
         "HTTPS" => Kind::Web("https"),
         "WSL" => Kind::Wsl,
+        RUSTDESK => Kind::RustDesk,
         _ => return None,
     })
 }
@@ -104,7 +134,7 @@ pub fn wsl_args(book: &Book, i: usize) -> Result<Vec<String>, String> {
 }
 
 pub fn is_ssh(book: &Book, i: usize) -> bool {
-    kind(book.get(i, "Protocol")) == Some(Kind::Putty("-ssh"))
+    kind_of(book, i) == Some(Kind::Putty("-ssh"))
 }
 
 /// La chiave privata SSH: l'opzione `-i` dentro "Opzioni SSH", che anche mRemoteNG passa a PuTTY.
@@ -145,10 +175,33 @@ pub fn authorize_command(ppk: &str) -> Result<String, String> {
     ))
 }
 
+/// Argomenti di RustDesk. L'ID sta nel nome host; va bene anche un IP o `id@server?key=...`.
+/// La password non si passa: RustDesk la accetta solo sulla riga di comando, leggibile da altri.
+pub fn rustdesk_args(book: &Book, i: usize, files: bool) -> Result<[String; 2], String> {
+    // RustDesk mostra gli ID a gruppi: "123 456 789".
+    let id: String = book.get(i, "Hostname").split_whitespace().collect();
+    if id.is_empty() {
+        return Err("Scrivi l'ID di RustDesk nel nome host".into());
+    }
+    if id.starts_with('-') || !id.chars().all(|c| c.is_ascii_alphanumeric() || "@.:-_/?=+".contains(c)) {
+        return Err("L'ID di RustDesk contiene caratteri non ammessi".into());
+    }
+    Ok([if files { "--file-transfer" } else { "--connect" }.into(), id])
+}
+
+/// Controlla l'indirizzo, prima di aprire una scheda vuota.
+pub fn check_address(book: &Book, i: usize) -> Result<(), String> {
+    match kind_of(book, i) {
+        Some(Kind::Wsl) => wsl_args(book, i).map(|_| ()),
+        Some(Kind::RustDesk) => rustdesk_args(book, i, false).map(|_| ()),
+        _ => host(book, i).map(|_| ()),
+    }
+}
+
 /// Argomenti di WinSCP. `password` è il percorso da cui leggerla.
 pub fn winscp_args(book: &Book, i: usize, password: Option<&str>) -> Result<Vec<String>, String> {
     if !is_ssh(book, i) {
-        return Err("Il trasferimento file funziona solo con le connessioni SSH".into());
+        return Err("Il trasferimento file funziona solo con le connessioni SSH e RustDesk".into());
     }
     let mut a = vec![format!("sftp://{}/", host_port(&host(book, i)?, book.port(i))), "/newinstance".into()];
     let user = book.get(i, "Username").trim();

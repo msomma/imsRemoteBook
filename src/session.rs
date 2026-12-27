@@ -55,7 +55,7 @@ fn client_size(h: HWND) -> (i32, i32) {
 }
 
 pub fn start(book: &Book, i: usize, settings: &Settings, pane: HWND, main: HWND, dpi: u32, message: u32) -> Result<(Content, &'static str), String> {
-    match plan::kind(book.get(i, "Protocol")) {
+    match plan::kind_of(book, i) {
         Some(Kind::Rdp) => {
             let (rdp, note) = Rdp::connect(pane, client_size(pane), dpi, book, i, main, message)?;
             Ok((Content::Rdp(Box::new(rdp)), note))
