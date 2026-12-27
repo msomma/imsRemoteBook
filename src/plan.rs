@@ -247,7 +247,7 @@ pub fn rustdesk_args(book: &Book, i: usize, files: bool) -> Result<[String; 2], 
     // RustDesk mostra gli ID a gruppi: "123 456 789".
     let id: String = book.get(i, "Hostname").split_whitespace().collect();
     if id.is_empty() {
-        return Err("Scrivi l'ID di RustDesk nel nome host".into());
+        return Err("Scrivi l'ID di RustDesk nella configurazione".into());
     }
     if id.starts_with('-') || !id.chars().all(|c| c.is_ascii_alphanumeric() || "@.:-_/?=+".contains(c)) {
         return Err("L'ID di RustDesk contiene caratteri non ammessi".into());

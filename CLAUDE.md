@@ -56,6 +56,7 @@ Un tag `vX.Y.Z` fa compilare e pubblicare la release da `.github/workflows/build
 
 - Provato sotto Wine con un controllo RDP finto. L'RDP in scheda con il vero `mstscax` è da
   confermare su Windows. Lo stesso per la scheda WSL, provata con un `wsl.exe` finto. WinSCP e PuTTY
-  sono stati provati veri, contro un server SSH locale. RustDesk solo con un eseguibile finto.
+  sono stati provati veri, contro un server SSH locale. Lo stesso per RustDesk 1.4.6 (Wine):
+  la sessione si apre; non provato il caso di RustDesk aperto come amministratore.
 - L'exe 0.2.0 non firmato è stato segnalato da un antivirus: nome del rilevamento da accertare.
 - Obiettivo: firma gratuita con SignPath Foundation (https://signpath.org/terms.html).

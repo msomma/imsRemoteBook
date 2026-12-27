@@ -992,7 +992,7 @@ impl App {
                 }
                 if !collapsed.contains(category) {
                     let inherited = if p.from_folder(b, i) { "  (dalla cartella)" } else { "" };
-                    cells.push((wide(format!("    {}", p.label)), wide(p.display(b, i) + inherited)));
+                    cells.push((wide(format!("    {}", p.label(b, i))), wide(p.display(b, i) + inherited)));
                     rows.push(Row::Prop(p));
                 }
             }
@@ -1034,7 +1034,13 @@ impl App {
 
     fn show_help(&self, row: isize) {
         let text = match self.rows.borrow().get(row as usize) {
-            Some(Row::Prop(p)) => format!("{}\n{}", p.label, p.help),
+            Some(Row::Prop(p)) => {
+                let label = match (self.book.borrow().as_ref(), self.current.get()) {
+                    (Some(b), Some(i)) => p.label(b, i),
+                    _ => p.label,
+                };
+                format!("{label}\n{}", p.help)
+            },
             _ => String::new(),
         };
         set_text(self.help, &text);

@@ -72,9 +72,14 @@ pub fn wsl(book: &Book, i: usize) -> Result<Child, String> {
 pub fn rustdesk(book: &Book, i: usize, settings: &Settings, files: bool) -> Result<String, String> {
     let args = plan::rustdesk_args(book, i, files)?;
     let exe = settings.find_rustdesk().ok_or("RustDesk non trovato: installalo da rustdesk.com o indicalo dal menu Strumenti")?;
+    let open = win::rustdesk_window();
+    if open == Some(true) {
+        return Err("RustDesk è aperto come amministratore, e Windows gli impedisce di ricevere il comando.\n\nChiudilo del tutto (anche dall'icona vicino all'orologio), poi riprova: lo apre la Rubrica.".into());
+    }
     Command::new(&exe).args(args).spawn().map_err(|e| format!("RustDesk non parte: {e}"))?;
+    let how = if open.is_some() { "inviato a RustDesk già aperto".into() } else { format!("avviato {}", exe.display()) };
     let hint = if book.get(i, "Password").is_empty() { "" } else { " - se chiede la password: tasto destro, Copia password" };
-    Ok(format!("{}: RustDesk avviato{hint}", book.get(i, "Name")))
+    Ok(format!("{}: {how}{hint}", book.get(i, "Name")))
 }
 
 /// Trasferimento file, con il programma adatto alla connessione.

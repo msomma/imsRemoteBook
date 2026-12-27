@@ -138,10 +138,26 @@ impl Prop {
         if self.key == CHECK { check_choice(book, i).1 } else { book.inherits(i, self.attr()) }
     }
 
+    /// L'etichetta: il nome host cambia significato con il protocollo.
+    pub fn label(&self, book: &Book, i: usize) -> &'static str {
+        match (self.key, kind_of(book, i)) {
+            ("Hostname", Some(Kind::RustDesk)) => "ID RustDesk",
+            ("Hostname", Some(Kind::Wsl)) => "Distribuzione",
+            _ => self.label,
+        }
+    }
+
     pub fn applies(&self, book: &Book, i: usize) -> bool {
+        if book.nodes[i].is_folder {
+            return true;
+        }
+        // RustDesk e la WSL non hanno porta né nulla da controllare; l'utente serve solo alla WSL.
+        match (kind_of(book, i), self.key) {
+            (Some(Kind::RustDesk), "Port" | "Username" | CHECK) | (Some(Kind::Wsl), "Port" | "Password" | CHECK) => return false,
+            _ => {}
+        }
         match self.only {
             All => true,
-            _ if book.nodes[i].is_folder => true,
             Rdp => kind_of(book, i) == Some(Kind::Rdp),
             Putty => matches!(kind_of(book, i), Some(Kind::Putty(_))),
             RustDesk => kind_of(book, i) == Some(Kind::RustDesk),

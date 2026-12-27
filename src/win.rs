@@ -10,10 +10,10 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::*,
-    Security::{Authorization::*, Credentials::*, Cryptography::*, SECURITY_ATTRIBUTES},
+    Security::{Authorization::*, Credentials::*, Cryptography::*, GetTokenInformation, TokenElevation, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY},
     Storage::FileSystem::*,
-    System::{DataExchange::*, Memory::*, Pipes::*},
-    UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    System::{DataExchange::*, Memory::*, Pipes::*, Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION}},
+    UI::{Shell::ShellExecuteW, WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, SW_SHOWNORMAL}},
 };
 
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -253,4 +253,43 @@ pub fn set_clipboard(owner: HWND, text: &str, secret: bool) -> Result<()> {
         CloseClipboard();
         if ok { Ok(()) } else { Err(Error::other("appunti non disponibili")) }
     }
+}
+
+/// Se il processo ha i privilegi di amministratore. Se Windows non lascia nemmeno guardare, li ha.
+fn is_elevated(pid: u32) -> bool {
+    // SAFETY: handle locali, chiusi qui; `info` ha la dimensione dichiarata.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut token = null_mut();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token) != 0;
+        let denied = !opened && GetLastError() == ERROR_ACCESS_DENIED;
+        CloseHandle(process);
+        if !opened {
+            return denied;
+        }
+        let (mut info, mut size) = (TOKEN_ELEVATION { TokenIsElevated: 0 }, 0);
+        let ok = GetTokenInformation(token, TokenElevation, &mut info as *mut _ as _, size_of::<TOKEN_ELEVATION>() as u32, &mut size);
+        CloseHandle(token);
+        ok != 0 && info.TokenIsElevated != 0
+    }
+}
+
+/// `None` se RustDesk non è aperto; altrimenti se è irraggiungibile, perché ha privilegi che noi
+/// non abbiamo: Windows scarta in silenzio i messaggi verso un programma più privilegiato.
+pub fn rustdesk_window() -> Option<bool> {
+    // La stessa finestra che cerca RustDesk per passare il comando a quello già aperto.
+    // SAFETY: stringhe vive per la durata della chiamata.
+    let pid = unsafe {
+        let h = FindWindowW(wide("FLUTTER_RUNNER_WIN32_WINDOW").as_ptr(), wide("RustDesk").as_ptr());
+        if h.is_null() {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        pid
+    };
+    Some(is_elevated(pid) && !is_elevated(std::process::id()))
 }

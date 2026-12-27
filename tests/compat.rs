@@ -248,6 +248,8 @@ fn rustdesk() {
     assert_eq!(plan::rustdesk_args(&b, uno, false).unwrap(), ["--connect", "123456789@public"]);
     assert_eq!(plan::rustdesk_args(&b, uno, true).unwrap(), ["--file-transfer", "123456789@public"]);
     assert_eq!(plan::probe_target(&b, uno), None);
+    let shown: Vec<&str> = props::PROPS.iter().filter(|p| p.applies(&b, uno)).map(|p| p.label(&b, uno)).collect();
+    assert_eq!(shown, ["Nome", "Descrizione", "Tipo Protocollo", "ID RustDesk", "Password", "Server RustDesk", "Chiave del server"]);
     for bad in ["", "--password", "1 & calc", "1\"2"] {
         b.set(uno, "Hostname", bad);
         assert!(plan::check_address(&b, uno).is_err(), "{bad}");

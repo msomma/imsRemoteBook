@@ -40,9 +40,9 @@ Se un altro programma ha cambiato il file nel frattempo, viene chiesto prima di 
   `putty.exe` messo accanto a `rubrica.exe`, o scelto dal menu Strumenti.
 - **RDP**: il controllo Desktop remoto di Windows (`mstscax`). "Connetti in una finestra separata"
   usa invece `mstsc`.
-- **WSL**: il terminale Linux di questo computer. Nel nome host va il nome della distribuzione, o
+- **WSL**: il terminale Linux di questo computer. Si indica il nome della distribuzione, o
   niente per quella predefinita.
-- **RustDesk**: apre il programma installato, in una finestra propria. Nel nome host va l'ID; con il
+- **RustDesk**: apre il programma installato, in una finestra propria. Va indicato l'ID; con il
   tasto destro c'è anche "Trasferisci file". La password non viene passata, perché RustDesk la accetta
   solo sulla riga di comando: falla ricordare a RustDesk, o incollala con "Copia password". Nel file è
   un'applicazione esterna di nome `RustDesk`, che mRemoteNG conserva.
