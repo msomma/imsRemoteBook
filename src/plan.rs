@@ -171,7 +171,7 @@ pub fn authorize_command(ppk: &str) -> Result<String, String> {
     }
     Ok(format!(
         "umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && {{ grep -qF '{public}' ~/.ssh/authorized_keys || \
-         printf '\\n%s\\n' '{kind} {public} rubrica' >> ~/.ssh/authorized_keys; }} && echo Chiave autorizzata"
+         printf '\\n%s\\n' '{kind} {public} msRemoteBook' >> ~/.ssh/authorized_keys; }} && echo Chiave autorizzata"
     ))
 }
 
@@ -292,7 +292,7 @@ pub fn winscp_args(book: &Book, i: usize, password: Option<&str>) -> Result<Vec<
     Ok(a)
 }
 
-/// Attributo nostro, che mRemoteNG ignora: come controllare se il server risponde.
+/// Attributo nostro, che mRemoteNG ignora (il nome è quello che aveva il programma): come controllare se il server risponde.
 pub const CHECK: &str = "RubricaControllo";
 
 /// Controllo di raggiungibilità: da solo, solo a richiesta, o mai.

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rubrica::{
+use ms_remote_book::{
     check::{Checker, Target},
     confcons::{Book, Error},
     plan::{self, CheckMode, Kind},
@@ -210,7 +210,7 @@ fn child(parent: HWND, class: &str, text: &str, style: u32, ex: u32, id: u16) ->
 
 fn message(parent: HWND, text: &str, flags: u32) -> i32 {
     // SAFETY: stringhe terminate da zero.
-    unsafe { MessageBoxW(parent, wide(text).as_ptr(), wide("Rubrica").as_ptr(), flags) }
+    unsafe { MessageBoxW(parent, wide(text).as_ptr(), wide("msRemoteBook").as_ptr(), flags) }
 }
 
 fn image_for(b: &Book, i: usize) -> i32 {
@@ -240,8 +240,8 @@ pub fn run() {
         InitCommonControlsEx(&icc);
         let instance = GetModuleHandleW(null());
         for (name, proc, brush) in [
-            ("RubricaMain", wndproc as unsafe extern "system" fn(_, _, _, _) -> _, COLOR_BTNFACE),
-            ("RubricaPane", paneproc, COLOR_WINDOW),
+            ("MsRemoteBookMain", wndproc as unsafe extern "system" fn(_, _, _, _) -> _, COLOR_BTNFACE),
+            ("MsRemoteBookPane", paneproc, COLOR_WINDOW),
         ] {
             let name = wide(name);
             let mut c: WNDCLASSW = std::mem::zeroed();
@@ -255,7 +255,7 @@ pub fn run() {
             RegisterClassW(&c);
         }
         let main = CreateWindowExW(
-            0, wide("RubricaMain").as_ptr(), wide("Rubrica").as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            0, wide("MsRemoteBookMain").as_ptr(), wide("msRemoteBook").as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, null_mut(), menu(), instance, null(),
         );
         if main.is_null() {
@@ -700,7 +700,7 @@ impl App {
     fn set_dirty(&self, on: bool) {
         self.dirty.set(on);
         let name = self.path.borrow().as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-        let title = name.map_or("Rubrica".into(), |n| format!("{}{n} - Rubrica", if on { "*" } else { "" }));
+        let title = name.map_or("msRemoteBook".into(), |n| format!("{}{n} - msRemoteBook", if on { "*" } else { "" }));
         set_text(self.main, &title);
     }
 
@@ -1292,7 +1292,7 @@ impl App {
         if web {
             return self.connect_window(node, false);
         }
-        let pane = child(self.main, "RubricaPane", "", WS_CLIPCHILDREN, 0, 0);
+        let pane = child(self.main, "MsRemoteBookPane", "", WS_CLIPCHILDREN, 0, 0);
         let session = Session { node, title, pane, content: Content::Ended("Connessione in corso...".into()), resized: None };
         let n = {
             let mut s = self.sessions.borrow_mut();
@@ -1954,7 +1954,7 @@ impl App {
             }
             ABOUT => {
                 let putty = self.settings.borrow().find_putty().map_or("non trovato".into(), |p| p.display().to_string());
-                let text = format!("Rubrica {}\n\nConnessioni RDP e SSH dai file confCons.xml di mRemoteNG.\n\nPuTTY: {putty}", env!("CARGO_PKG_VERSION"));
+                let text = format!("msRemoteBook {}\n\nConnessioni RDP e SSH dai file confCons.xml di mRemoteNG.\n\nPuTTY: {putty}", env!("CARGO_PKG_VERSION"));
                 message(self.main, &text, MB_ICONINFORMATION);
             }
             _ => {}

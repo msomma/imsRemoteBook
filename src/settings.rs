@@ -1,8 +1,8 @@
-//! Impostazioni in `%APPDATA%\Rubrica\impostazioni.txt`, una `chiave=valore` per riga.
+//! Impostazioni in `%APPDATA%\msRemoteBook\impostazioni.txt`, una `chiave=valore` per riga.
 
 use std::path::{Path, PathBuf};
 
-use rubrica::plan::CheckMode;
+use ms_remote_book::plan::CheckMode;
 
 pub struct Settings {
     pub book: Option<PathBuf>,
@@ -40,13 +40,18 @@ fn first_file(list: impl IntoIterator<Item = Option<PathBuf>>) -> Option<PathBuf
 }
 
 fn path() -> Option<PathBuf> {
+    Some(env_dir("APPDATA")?.join("msRemoteBook").join("impostazioni.txt"))
+}
+
+/// Le impostazioni di quando il programma si chiamava Rubrica (fino alla 0.4.4).
+fn old_path() -> Option<PathBuf> {
     Some(env_dir("APPDATA")?.join("Rubrica").join("impostazioni.txt"))
 }
 
 impl Settings {
     pub fn load() -> Self {
         let mut s = Self::default();
-        let text = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let text = [path(), old_path()].into_iter().flatten().find_map(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
             match k {
                 "file" => s.book = Some(v.into()),

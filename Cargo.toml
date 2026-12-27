@@ -1,11 +1,15 @@
 [package]
-name = "rubrica"
-version = "0.4.4"
+name = "ms-remote-book"
+version = "0.5.0"
 license = "GPL-2.0-or-later"
-repository = "https://github.com/msomma/rubrica"
+repository = "https://github.com/msomma/msRemoteBook"
 edition = "2021"
-description = "Rubrica di connessioni RDP e SSH compatibile con confCons.xml di mRemoteNG"
+description = "Remote connection manager for Windows: RDP, SSH, WSL and RustDesk. Compatible with mRemoteNG files"
 publish = false
+
+[[bin]]
+name = "msRemoteBook"
+path = "src/main.rs"
 
 [dependencies]
 aes-gcm = "0.10"

@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rubrica::{
+use ms_remote_book::{
     confcons::Book,
     plan::{self, Kind},
 };
@@ -74,7 +74,7 @@ pub fn rustdesk(book: &Book, i: usize, settings: &Settings, files: bool) -> Resu
     let exe = settings.find_rustdesk().ok_or("RustDesk non trovato: installalo da rustdesk.com o indicalo dal menu Strumenti")?;
     let open = win::rustdesk_window();
     if open == Some(true) {
-        return Err("RustDesk è aperto come amministratore, e Windows gli impedisce di ricevere il comando.\n\nChiudilo del tutto (anche dall'icona vicino all'orologio), poi riprova: lo apre la Rubrica.".into());
+        return Err("RustDesk è aperto come amministratore, e Windows gli impedisce di ricevere il comando.\n\nChiudilo del tutto (anche dall'icona vicino all'orologio), poi riprova: lo apre msRemoteBook.".into());
     }
     Command::new(&exe).args(args).spawn().map_err(|e| format!("RustDesk non parte: {e}"))?;
     let how = if open.is_some() { "inviato a RustDesk già aperto".into() } else { format!("avviato {}", exe.display()) };
@@ -199,7 +199,7 @@ fn rdp_with_file(book: &Book, i: usize, all_monitors: bool) -> Result<String, St
     };
     let text = plan::rdp_file(book, i, secret.as_deref(), &win::local_drives(), all_monitors)?;
     let bytes: Vec<u8> = [0xFEFF].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();
-    let path = TempFile(std::env::temp_dir().join(format!("rubrica-{}.rdp", win::random_name())));
+    let path = TempFile(std::env::temp_dir().join(format!("msRemoteBook-{}.rdp", win::random_name())));
     fs::File::create_new(&path.0)
         .and_then(|mut f| f.write_all(&bytes))
         .map_err(|e| format!("File .rdp non creato: {e}"))?;

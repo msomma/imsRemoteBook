@@ -90,7 +90,7 @@ pub fn write_credential(target: &str, c: &SavedCredential) -> Result<()> {
 pub fn session_credential(user: &str, password: &str) -> SavedCredential {
     SavedCredential {
         user: wide(user),
-        comment: wide("Rubrica"),
+        comment: wide("msRemoteBook"),
         blob: password.encode_utf16().flat_map(u16::to_le_bytes).collect(),
         persist: CRED_PERSIST_SESSION,
     }
@@ -147,7 +147,7 @@ pub fn random_name() -> String {
 impl SecretPipe {
     /// Pipe locale con nome casuale, accessibile solo all'utente proprietario.
     pub fn new() -> Result<Self> {
-        let path = format!("\\\\.\\pipe\\rubrica-{}", random_name());
+        let path = format!("\\\\.\\pipe\\msRemoteBook-{}", random_name());
         let sddl = wide("D:P(A;;GA;;;OW)");
         // SAFETY: il descrittore vive fino a LocalFree, dopo la creazione della pipe.
         unsafe {

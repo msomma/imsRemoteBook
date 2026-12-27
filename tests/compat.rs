@@ -1,4 +1,4 @@
-use rubrica::{confcons::{Book, Error}, plan, props, storage};
+use ms_remote_book::{confcons::{Book, Error}, plan, props, storage};
 
 const BASE: &str = include_str!("fixtures/base.xml");
 const LOCKED: &str = include_str!("fixtures/protetto.xml");
@@ -112,7 +112,7 @@ fn modifiche() {
 
 #[test]
 fn salvataggio_con_copia() {
-    let dir = std::env::temp_dir().join(format!("rubrica-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("msRemoteBook-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f = dir.join("conf.xml");
     std::fs::write(&f, "uno").unwrap();
@@ -125,12 +125,12 @@ fn salvataggio_con_copia() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Prova su un file vero: `RUBRICA_FILE=... cargo test -- --ignored --nocapture`.
+/// Prova su un file vero: `CONFCONS_FILE=... cargo test -- --ignored --nocapture`.
 /// Stampa solo conteggi, mai nomi o credenziali.
 #[test]
 #[ignore]
 fn file_reale() {
-    let xml = std::fs::read_to_string(std::env::var("RUBRICA_FILE").unwrap()).unwrap();
+    let xml = std::fs::read_to_string(std::env::var("CONFCONS_FILE").unwrap()).unwrap();
     let b = Book::parse(&xml, None).unwrap_or_else(|e| panic!("{e}"));
     let (mut ok, mut empty, mut bad, mut launch, mut no_host) = (0, 0, 0, 0, 0);
     same_content(&xml, &b.to_xml());
@@ -194,7 +194,7 @@ fn chiave_ssh() {
     assert_eq!(plan::ssh_key(&again, find(&again, "Server Uno")).as_deref(), Some("C:\\k.ppk"));
 
     let c = plan::authorize_command(PPK).unwrap();
-    assert!(c.contains("'ssh-ed25519 AAAAC3NzaC1lZDI1+/= rubrica'") && !c.contains("segreto"));
+    assert!(c.contains("'ssh-ed25519 AAAAC3NzaC1lZDI1+/= msRemoteBook'") && !c.contains("segreto"));
     assert!(plan::authorize_command(&PPK.replace("AAAAC3Nza", "';rm -rf ~;'")).is_err());
 }
 
@@ -222,7 +222,7 @@ fn server_che_rispondono() {
     let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let (a, z) = (("127.0.0.1".to_string(), open.local_addr().unwrap().port()), ("127.0.0.1".to_string(), closed));
-    let mut c = rubrica::check::Checker::default();
+    let mut c = ms_remote_book::check::Checker::default();
     c.start([a.clone(), a.clone(), z.clone()]);
     for _ in 0..100 {
         c.collect();

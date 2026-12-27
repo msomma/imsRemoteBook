@@ -2,7 +2,7 @@
 
 use std::{ffi::c_void, io, mem::transmute, ptr::null_mut, sync::OnceLock};
 
-use rubrica::{confcons::Book, plan};
+use ms_remote_book::{confcons::Book, plan};
 use windows_sys::Win32::{
     Foundation::*,
     Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives},

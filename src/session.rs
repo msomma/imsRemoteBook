@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rubrica::{
+use ms_remote_book::{
     confcons::Book,
     plan::{self, Kind},
 };

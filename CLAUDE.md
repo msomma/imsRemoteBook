@@ -1,7 +1,8 @@
-# Rubrica
+# msRemoteBook
 
 Client Windows (RDP e SSH in schede) in Rust, compatibile con i `confCons.xml` di mRemoteNG.
-Interfaccia, commenti e messaggi sono in italiano; i nomi nel codice sono in inglese.
+Fino alla 0.4.4 si chiamava Rubrica. `README.md` è in inglese e `README.it.md` in italiano: vanno
+aggiornati insieme. Interfaccia, commenti e messaggi sono in italiano; i nomi nel codice sono in inglese.
 
 ## Comandi
 
@@ -9,7 +10,7 @@ Interfaccia, commenti e messaggi sono in italiano; i nomi nel codice sono in ing
 cargo test                                              # nucleo, gira anche su Linux/WSL
 cargo clippy --target x86_64-pc-windows-gnu             # senza avvisi
 cargo build --release --target x86_64-pc-windows-gnu    # serve gcc-mingw-w64-x86-64
-RUBRICA_FILE=/percorso/confCons.xml cargo test -- --include-ignored   # riscrittura di un file vero, in memoria
+CONFCONS_FILE=/percorso/confCons.xml cargo test -- --include-ignored   # riscrittura di un file vero, in memoria
 ```
 
 Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
