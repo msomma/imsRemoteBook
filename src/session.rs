@@ -17,13 +17,14 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
 };
 
-use crate::{launch, rdp::Rdp, settings::Settings, win::wide};
+use crate::{launch, rdp::Rdp, rustdesk::{Hosted, Step}, settings::Settings, win::wide};
 
 pub enum Content {
     Putty { child: Child, hwnd: HWND, embeds: bool },
     /// Una finestra di console (la WSL), ospitata da conhost.
     Console { child: Child, hwnd: HWND, started: Instant },
     Rdp(Box<Rdp>),
+    RustDesk(Box<Hosted>),
     /// Sessione finita: resta il motivo, con il pulsante per riconnettersi.
     Ended(String),
 }
@@ -47,7 +48,7 @@ pub enum Change {
     Embedded,
 }
 
-fn client_size(h: HWND) -> (i32, i32) {
+pub fn client_size(h: HWND) -> (i32, i32) {
     let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: `r` è scrivibile.
     unsafe { GetClientRect(h, &mut r) };
@@ -67,6 +68,10 @@ pub fn start(book: &Book, i: usize, settings: &Settings, pane: HWND, main: HWND,
         Some(Kind::Wsl) => {
             let child = launch::wsl(book, i)?;
             Ok((Content::Console { child, hwnd: null_mut(), started: Instant::now() }, ""))
+        }
+        Some(Kind::RustDesk) => {
+            let (exe, uri, target) = launch::rustdesk_command(book, i, settings, false)?;
+            Ok((Content::RustDesk(Box::new(Hosted::new(exe, uri, target))), ""))
         }
         _ => Err("Questo protocollo non si apre in una scheda".into()),
     }
@@ -154,7 +159,7 @@ fn find_console(root: u32) -> HWND {
 }
 
 /// Porta una finestra di un altro programma dentro il riquadro.
-unsafe fn adopt(h: HWND, pane: HWND) {
+pub unsafe fn adopt(h: HWND, pane: HWND) {
     strip_frame(h);
     if GetParent(h) != pane {
         SetParent(h, pane);
@@ -164,7 +169,7 @@ unsafe fn adopt(h: HWND, pane: HWND) {
 }
 
 /// Trasforma una finestra normale in un riquadro senza cornice. `true` se c'era da cambiare.
-unsafe fn strip_frame(h: HWND) -> bool {
+pub unsafe fn strip_frame(h: HWND) -> bool {
     let frame = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_POPUP;
     let edge = WS_EX_CLIENTEDGE | WS_EX_WINDOWEDGE | WS_EX_STATICEDGE | WS_EX_APPWINDOW;
     let (style, ex) = (GetWindowLongPtrW(h, GWL_STYLE) as u32, GetWindowLongPtrW(h, GWL_EXSTYLE) as u32);
@@ -211,6 +216,7 @@ impl Session {
         let inner = match &self.content {
             Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } => *hwnd,
             Content::Rdp(r) => r.hwnd,
+            Content::RustDesk(r) => return r.fit(self.pane),
             Content::Ended(_) => return,
         };
         if !inner.is_null() {
@@ -227,6 +233,7 @@ impl Session {
         let h = match &self.content {
             Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } => *hwnd,
             Content::Rdp(r) => r.hwnd,
+            Content::RustDesk(r) => return r.focus(),
             Content::Ended(_) => self.pane,
         };
         if !h.is_null() {
@@ -313,6 +320,15 @@ impl Session {
                 }
                 Change::None
             }
+            Content::RustDesk(r) => match r.poll(self.pane, visible) {
+                Step::Wait => Change::None,
+                Step::Embedded => Change::Embedded,
+                Step::Closed => Change::Closed,
+                Step::Failed(text) => {
+                    self.content = Content::Ended(text);
+                    Change::Failed
+                }
+            },
             Content::Ended(_) => Change::None,
         }
     }
@@ -332,14 +348,19 @@ impl Session {
                 let _ = child.kill();
             }
             Content::Rdp(r) => r.disconnect(),
+            Content::RustDesk(r) => r.close(),
             Content::Ended(_) => {}
         }
     }
 
     /// Per una sessione che non si è chiusa in tempo.
     pub fn kill(&mut self) {
-        if let Content::Putty { child, .. } | Content::Console { child, .. } = &mut self.content {
-            let _ = child.kill();
+        match &mut self.content {
+            Content::Putty { child, .. } | Content::Console { child, .. } => {
+                let _ = child.kill();
+            }
+            Content::RustDesk(r) => r.release(),
+            _ => {}
         }
     }
 
@@ -347,6 +368,7 @@ impl Session {
         match &mut self.content {
             Content::Putty { child, .. } | Content::Console { child, .. } => !matches!(child.try_wait(), Ok(None)),
             Content::Rdp(r) => r.is_idle(),
+            Content::RustDesk(r) => r.finished(),
             Content::Ended(_) => true,
         }
     }

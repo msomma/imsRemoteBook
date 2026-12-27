@@ -44,12 +44,14 @@ Se un altro programma ha cambiato il file nel frattempo, viene chiesto prima di 
   usa invece `mstsc`.
 - **WSL**: il terminale Linux di questo computer. Si indica il nome della distribuzione, o
   niente per quella predefinita.
-- **RustDesk**: apre il programma installato, in una finestra propria. Va indicato l'ID; con il
-  tasto destro c'è anche "Trasferisci file". La password non viene passata, perché RustDesk la accetta
-  solo sulla riga di comando: falla ricordare a RustDesk, o incollala con "Copia password". Nel file è
+- **RustDesk**: usa il programma installato e ne ospita la sessione in una scheda. Va indicato l'ID; la
+  password salvata gli viene passata con un messaggio diretto, non sulla riga di comando. Con il
+  tasto destro ci sono "Trasferisci file" e "Connetti in una finestra separata". Nel file è
   un'applicazione esterna di nome `RustDesk`, che mRemoteNG conserva.
   Con un server proprio (self hosted) scrivilo in "Server RustDesk"; la "Chiave del server" si scrive
   una volta sola e vale per tutte le connessioni con quel server. Senza server si usa quello pubblico.
+  Per avere più sessioni in schede separate, in RustDesk togli la spunta a Impostazioni > Generale >
+  "Apri connessione in una nuova scheda". RustDesk non deve essere aperto come amministratore.
 - **HTTP/HTTPS**: il browser predefinito.
 
 ## Chiavi SSH
@@ -66,7 +68,7 @@ password resta nel file e serve se il server non accetta la chiave.
 ## Password
 
 Si decifrano solo al momento dell'uso e non passano mai sulla riga di comando. PuTTY e WinSCP le
-ricevono da una pipe riservata al tuo utente; il controllo RDP direttamente in memoria. Con la finestra separata
+ricevono da una pipe riservata al tuo utente; RustDesk da un messaggio alla sua finestra; il controllo RDP direttamente in memoria. Con la finestra separata
 mstsc le legge da Gestione credenziali, da cui vengono poi tolte.
 
 ## Limiti

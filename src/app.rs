@@ -38,6 +38,8 @@ const SS_NOPREFIX: u32 = 0x80;
 const SS_CENTERIMAGE: u32 = 0x200;
 
 const WM_SESSION: u32 = WM_APP + 1;
+/// Inviato a un riquadro: clic nella finestra che ospita.
+const WM_CLICKED: u32 = WM_APP + 2;
 const TIMER: usize = 1;
 const ROOT: isize = -1;
 
@@ -1281,8 +1283,8 @@ impl App {
             if b.nodes[node].is_folder {
                 return;
             }
-            // Browser e RustDesk hanno una finestra propria.
-            let web = matches!(plan::kind_of(b, node), Some(Kind::Web(_) | Kind::RustDesk) | None);
+            // Il browser ha una finestra propria.
+            let web = matches!(plan::kind_of(b, node), Some(Kind::Web(_)) | None);
             plan::check_address(b, node).map(|_| (b.get(node, "Name").to_owned(), web))
         };
         let (title, web) = match info {
@@ -2349,6 +2351,22 @@ unsafe extern "system" fn paneproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             }
             app.place_pane_button(h);
         }
+        // Un clic dentro RustDesk non gli porta da solo la tastiera. Va fatto subito, prima che lui veda
+        // il clic, e ripetuto dopo: se il clic ha anche attivato il programma, il focus torna dov'era.
+        WM_CLICKED | WM_PARENTNOTIFY => {
+            let clicked = matches!(w as u32 & 0xFFFF, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN);
+            if m == WM_PARENTNOTIFY && !clicked {
+                return 0;
+            }
+            if let Ok(list) = app.sessions.try_borrow() {
+                if let Some(s) = list.iter().find(|s| s.pane == h && matches!(s.content, Content::RustDesk(_))) {
+                    s.focus();
+                }
+            }
+            if clicked {
+                PostMessageW(h, WM_CLICKED, 0, 0);
+            }
+        }
         WM_COMMAND if w as u16 == RECONNECT => {
             let n = app.sessions.borrow().iter().position(|s| s.pane == h);
             // Rimandato: il pulsante che ha inviato questo messaggio sta per essere distrutto.
@@ -2362,6 +2380,7 @@ unsafe extern "system" fn paneproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             let text = app.sessions.try_borrow().ok().and_then(|l| {
                 l.iter().find(|s| s.pane == h).and_then(|s| match &s.content {
                     Content::Ended(t) => Some(format!("{}\n\n{t}", s.title)),
+                    Content::RustDesk(r) if r.waiting() => Some(format!("{}\n\nAttendo RustDesk...", s.title)),
                     _ => None,
                 })
             });

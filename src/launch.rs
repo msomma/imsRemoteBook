@@ -68,18 +68,19 @@ pub fn wsl(book: &Book, i: usize) -> Result<Child, String> {
     Command::new(system32("conhost.exe")).arg(wsl_path()).args(args).spawn().map_err(|e| format!("La WSL non parte: {e}"))
 }
 
-/// Apre RustDesk sull'ID della connessione, o la sua finestra dei file.
-pub fn rustdesk(book: &Book, i: usize, settings: &Settings, files: bool) -> Result<String, String> {
-    let args = plan::rustdesk_args(book, i, files)?;
+/// Eseguibile, link con la password e `ID@server` per comandare RustDesk.
+pub fn rustdesk_command(book: &Book, i: usize, settings: &Settings, files: bool) -> Result<(PathBuf, String, String), String> {
+    let password = book.password(i).map_err(|e| e.to_string())?;
+    let (uri, target) = plan::rustdesk_uri(book, i, files, &password)?;
     let exe = settings.find_rustdesk().ok_or("RustDesk non trovato: installalo da rustdesk.com o indicalo dal menu Strumenti")?;
-    let open = win::rustdesk_window();
-    if open == Some(true) {
-        return Err("RustDesk è aperto come amministratore, e Windows gli impedisce di ricevere il comando.\n\nChiudilo del tutto (anche dall'icona vicino all'orologio), poi riprova: lo apre imsRemoteBook.".into());
-    }
-    Command::new(&exe).args(args).spawn().map_err(|e| format!("RustDesk non parte: {e}"))?;
-    let how = if open.is_some() { "inviato a RustDesk già aperto".into() } else { format!("avviato {}", exe.display()) };
-    let hint = if book.get(i, "Password").is_empty() { "" } else { " - se chiede la password: tasto destro, Copia password" };
-    Ok(format!("{}: {how}{hint}", book.get(i, "Name")))
+    Ok((exe, uri, target))
+}
+
+/// Apre RustDesk in una finestra sua, sulla sessione o sui file.
+fn rustdesk(book: &Book, i: usize, settings: &Settings, files: bool) -> Result<String, String> {
+    let (exe, uri, _) = rustdesk_command(book, i, settings, files)?;
+    crate::rustdesk::open(exe, uri)?;
+    Ok(format!("{}: comando inviato a RustDesk", book.get(i, "Name")))
 }
 
 /// Trasferimento file, con il programma adatto alla connessione.

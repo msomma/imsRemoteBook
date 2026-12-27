@@ -15,8 +15,9 @@ The user interface is currently in Italian only.
   PuTTYNG if mRemoteNG is installed, otherwise PuTTY 0.77 or later. You can also place `PuTTYNG.exe`
   or `putty.exe` next to `imsRemoteBook.exe`.
 - **WSL** in a tab, for any installed distribution.
-- **RustDesk**: opens the installed client on the right ID, with your own server and key if you
-  self-host. Passwords are not passed to it, because RustDesk only accepts them on the command line.
+- **RustDesk** in a tab, using the installed client, with your own server and key if you self-host and
+  with the saved password. To keep several sessions in separate tabs, clear "Open connection in new
+  tab" in RustDesk's General settings. RustDesk must not be running as administrator.
 - **File transfer** with [WinSCP](https://winscp.net) for SSH, or with RustDesk.
 - **SSH keys** (`.ppk`), per connection or for a whole folder.
 - **Reachability check**: automatic, manual or off, in general or per host and folder.
@@ -39,7 +40,7 @@ Not supported: VNC, SSH tunnels between connections, and credentials from extern
   reachability check opens and closes a TCP connection without sending anything, which may show up in
   server logs.
 - Passwords are decrypted only when needed and never appear on a command line. PuTTY and WinSCP read
-  them from a pipe restricted to your user, the RDP control receives them in memory, and `mstsc` reads
+  them from a pipe restricted to your user, RustDesk gets them in a message to its window, the RDP control receives them in memory, and `mstsc` reads
   them from Windows Credential Manager, from which they are then removed.
 - The executable is not signed yet, so Windows or your antivirus may flag it. Published releases are
   built by GitHub Actions from this source code, with SHA-256 checksums.

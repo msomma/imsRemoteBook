@@ -9,6 +9,8 @@ mod launch;
 #[cfg(windows)]
 mod rdp;
 #[cfg(windows)]
+mod rustdesk;
+#[cfg(windows)]
 mod session;
 #[cfg(windows)]
 mod settings;

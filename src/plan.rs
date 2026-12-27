@@ -242,8 +242,7 @@ pub fn inherit_rustdesk_server(book: &mut Book, i: usize) {
 
 /// Argomenti di RustDesk. L'ID sta nel nome host; va bene anche un IP o `id@server?key=...`.
 /// Senza server si chiede quello pubblico (`@public`), qualunque sia quello impostato in RustDesk.
-/// La password non si passa: RustDesk la accetta solo sulla riga di comando, leggibile da altri.
-pub fn rustdesk_args(book: &Book, i: usize, files: bool) -> Result<[String; 2], String> {
+fn rustdesk_target(book: &Book, i: usize) -> Result<String, String> {
     // RustDesk mostra gli ID a gruppi: "123 456 789".
     let id: String = book.get(i, "Hostname").split_whitespace().collect();
     if id.is_empty() {
@@ -255,20 +254,38 @@ pub fn rustdesk_args(book: &Book, i: usize, files: bool) -> Result<[String; 2], 
     let (server, key) = rustdesk_server(book, i);
     // Un IP o un nome con la porta è una connessione diretta: non passa da nessun server.
     let direct = id.contains(['@', '.', ':']);
-    let id = match (server.is_empty(), key.is_empty()) {
+    Ok(match (server.is_empty(), key.is_empty()) {
         _ if direct => id,
         (true, _) => format!("{id}@public"),
         (_, true) => format!("{id}@{server}"),
         _ => format!("{id}@{server}?key={key}"),
-    };
-    Ok([if files { "--file-transfer" } else { "--connect" }.into(), id])
+    })
+}
+
+/// Il link con cui comandare RustDesk, e `ID@server` da riconoscere nel titolo della finestra.
+/// La password vi sta in chiaro: va mandato con un messaggio, mai sulla riga di comando.
+pub fn rustdesk_uri(book: &Book, i: usize, files: bool, password: &str) -> Result<(String, String), String> {
+    let full = rustdesk_target(book, i)?;
+    let (target, key) = full.split_once("?key=").unwrap_or((&full, ""));
+    if target.contains('?') {
+        return Err("L'ID di RustDesk contiene caratteri non ammessi".into());
+    }
+    let mut uri = format!("rustdesk://{}/{target}", if files { "file-transfer" } else { "connect" });
+    let params = [("key", key), ("password", password)].into_iter().filter(|(_, v)| !v.is_empty());
+    for (n, (name, value)) in params.enumerate() {
+        uri += &format!("{}{name}=", if n == 0 { '?' } else { '&' });
+        for b in value.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { uri.push(b as char) } else { uri += &format!("%{b:02X}") }
+        }
+    }
+    Ok((uri, target.to_owned()))
 }
 
 /// Controlla l'indirizzo, prima di aprire una scheda vuota.
 pub fn check_address(book: &Book, i: usize) -> Result<(), String> {
     match kind_of(book, i) {
         Some(Kind::Wsl) => wsl_args(book, i).map(|_| ()),
-        Some(Kind::RustDesk) => rustdesk_args(book, i, false).map(|_| ()),
+        Some(Kind::RustDesk) => rustdesk_uri(book, i, false, "").map(|_| ()),
         _ => host(book, i).map(|_| ()),
     }
 }

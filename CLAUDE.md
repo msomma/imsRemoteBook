@@ -22,8 +22,8 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
   WinSCP e WSL, chiavi SSH, file .rdp), `check` (quali server rispondono), `storage` (salvataggio
   atomico e copie `.bak`).
 - `src/main.rs`: programma Windows. `app` (finestra, albero, configurazione, schede), `session` (una
-  scheda), `rdp` e `com` (controllo ActiveX mstscax), `launch` (PuTTY, mstsc, WinSCP, WSL,
-  RustDesk), `settings`, `win`
+  scheda), `rdp` e `com` (controllo ActiveX mstscax), `launch` (PuTTY, mstsc, WinSCP, WSL),
+  `rustdesk` (comando e scheda), `settings`, `win`
   (credenziali, pipe, appunti).
 
 ## Regole
@@ -42,7 +42,11 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
   resta compatibile con mRemoteNG. Per l'ereditarietà usa `Prop::attr()`, non `key`.
 - RustDesk nel file è `Protocol="IntApp"` con `ExtApp="RustDesk"`: mRemoteNG trasforma in RDP i protocolli
   che non conosce. Usa `plan::protocol`/`kind_of`, mai l'attributo `Protocol` da solo. È AGPL-3.0: si
-  avvia soltanto, non si incorpora codice. Server e chiave propri stanno in `UserField` (`server?key=...`).
+  avvia e se ne ospita la finestra (`rustdesk.rs`), non si incorpora codice. Server e chiave propri stanno in `UserField` (`server?key=...`).
+- RustDesk si comanda con `WM_COPYDATA` e un link `rustdesk://` (vi sta la password: mai sulla riga di
+  comando). La finestra della sessione (`RustdeskMultiWindow`) RustDesk la nasconde e la riusa: va
+  sempre restituita con `release` prima di distruggere il riquadro. Da finestra interna non sa se ha
+  il focus: glielo dice `set_focused`, altrimenti cattura la tastiera anche fuori.
 - `RubricaControllo` (`plan::CHECK`) è un attributo nostro: mRemoteNG lo ignora e lo perde se salva.
 - GUI in Win32 puro: i toolkit che disegnano da sé finiscono sotto le finestre incorporate.
 - Non copiare codice da mRemoteNG; non aggiungere eseguibili di terzi al repository.
@@ -57,7 +61,9 @@ Un tag `vX.Y.Z` fa compilare e pubblicare la release da `.github/workflows/build
 
 - Provato sotto Wine con un controllo RDP finto. L'RDP in scheda con il vero `mstscax` è da
   confermare su Windows. Lo stesso per la scheda WSL, provata con un `wsl.exe` finto. WinSCP e PuTTY
-  sono stati provati veri, contro un server SSH locale. Lo stesso per RustDesk 1.4.6 (Wine):
-  la sessione si apre; non provato il caso di RustDesk aperto come amministratore.
+  sono stati provati veri, contro un server SSH locale. Lo stesso per RustDesk 1.4.6 (Wine,
+  renderer vulkan), in scheda verso un peer Linux locale: immagine, password, mouse e tastiera. Sotto
+  Wine RustDesk ogni tanto cade da solo (`mio named_pipe`), anche senza scheda. Non provato: RustDesk
+  aperto come amministratore.
 - L'exe 0.2.0 non firmato è stato segnalato da un antivirus: nome del rilevamento da accertare.
 - Obiettivo: firma gratuita con SignPath Foundation (https://signpath.org/terms.html).
