@@ -1,0 +1,52 @@
+# Rubrica
+
+Client Windows (RDP e SSH in schede) in Rust, compatibile con i `confCons.xml` di mRemoteNG.
+Interfaccia, commenti e messaggi sono in italiano; i nomi nel codice sono in inglese.
+
+## Comandi
+
+```bash
+cargo test                                              # nucleo, gira anche su Linux/WSL
+cargo clippy --target x86_64-pc-windows-gnu             # senza avvisi
+cargo build --release --target x86_64-pc-windows-gnu    # serve gcc-mingw-w64-x86-64
+RUBRICA_FILE=/percorso/confCons.xml cargo test -- --include-ignored   # riscrittura di un file vero, in memoria
+```
+
+Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
+
+## Struttura
+
+- `src/lib.rs`: nucleo senza Windows. `confcons` (lettura, scrittura, cifratura), `props` (tabella
+  delle proprietà mostrate), `plan` (argomenti per PuTTY e mstsc, file .rdp), `storage` (salvataggio
+  atomico e copie `.bak`).
+- `src/main.rs`: programma Windows. `app` (finestra, albero, configurazione, schede), `session` (una
+  scheda), `rdp` e `com` (controllo ActiveX mstscax), `launch` (PuTTY e mstsc), `settings`, `win`
+  (credenziali, pipe, appunti).
+
+## Regole
+
+- **Segreti**: mai un `confCons.xml` vero nel repository, nei log, nelle prove o in una segnalazione.
+  Le fixture sono finte e nascono da `tests/genera_fixture.py`.
+- Password mai sulla riga di comando: pipe riservata per PuTTY, memoria per l'RDP, Gestione
+  credenziali (poi ripulita) per mstsc.
+- Il file dell'utente non deve perdere nulla: attributi e nodi sconosciuti si conservano nell'ordine
+  originale. Se tocchi `confcons`, prova anche `riscrittura_senza_perdite` e `file_reale`.
+- In `app.rs` non tenere mai un prestito `RefCell` durante `SendMessage` o altre chiamate che fanno
+  girare messaggi: la procedura della finestra rientra e va in panico. Attenzione alle condizioni di
+  `while`, `if let` e `match`, che allungano la vita del prestito.
+- Il controllo RDP si distrugge solo a disconnessione avvenuta (elenco `closing`).
+- GUI in Win32 puro: i toolkit che disegnano da sé finiscono sotto le finestre incorporate.
+- Non copiare codice da mRemoteNG; non aggiungere eseguibili di terzi al repository.
+- Non aggirare gli antivirus (packer, offuscamento, esclusioni): i falsi positivi si segnalano.
+
+## Versioni
+
+La versione sta in `Cargo.toml`, `res/app.rc` e `res/app.manifest`; una prova controlla che coincidano.
+Un tag `vX.Y.Z` fa compilare e pubblicare la release da `.github/workflows/build.yml`.
+
+## Stato
+
+- Provato sotto Wine con un controllo RDP finto. L'RDP in scheda con il vero `mstscax` è da
+  confermare su Windows.
+- L'exe 0.2.0 non firmato è stato segnalato da un antivirus: nome del rilevamento da accertare.
+- Obiettivo: firma gratuita con SignPath Foundation (https://signpath.org/terms.html).
