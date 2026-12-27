@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ms_remote_book::{
+use ims_remote_book::{
     confcons::Book,
     plan::{self, Kind},
 };

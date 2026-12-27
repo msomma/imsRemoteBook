@@ -18,15 +18,15 @@ jobs:
       - name: Pacchetto
         shell: pwsh
         run: |
-          New-Item -ItemType Directory msRemoteBook | Out-Null
-          Copy-Item target/release/msRemoteBook.exe, LICENSE msRemoteBook/
-          Copy-Item README.md, README.it.md msRemoteBook/
-          Compress-Archive msRemoteBook msRemoteBook-windows-x64.zip
-          Get-FileHash msRemoteBook-windows-x64.zip, msRemoteBook/msRemoteBook.exe | Format-List
+          New-Item -ItemType Directory imsRemoteBook | Out-Null
+          Copy-Item target/release/imsRemoteBook.exe, LICENSE imsRemoteBook/
+          Copy-Item README.md, README.it.md imsRemoteBook/
+          Compress-Archive imsRemoteBook imsRemoteBook-windows-x64.zip
+          Get-FileHash imsRemoteBook-windows-x64.zip, imsRemoteBook/imsRemoteBook.exe | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: msRemoteBook-windows-x64
-          path: msRemoteBook
+          name: imsRemoteBook-windows-x64
+          path: imsRemoteBook
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: windows
@@ -36,12 +36,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: msRemoteBook-windows-x64
-          path: msRemoteBook
+          name: imsRemoteBook-windows-x64
+          path: imsRemoteBook
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          zip -r "msRemoteBook-$TAG-windows-x64.zip" msRemoteBook
-          sha256sum msRemoteBook-*.zip > SHA256SUMS.txt
-          gh release create "$TAG" msRemoteBook-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "msRemoteBook $TAG" --generate-notes
+          zip -r "imsRemoteBook-$TAG-windows-x64.zip" imsRemoteBook
+          sha256sum imsRemoteBook-*.zip > SHA256SUMS.txt
+          gh release create "$TAG" imsRemoteBook-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "imsRemoteBook $TAG" --generate-notes

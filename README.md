@@ -1,4 +1,4 @@
-# msRemoteBook
+# imsRemoteBook
 
 [Italiano](README.it.md)
 
@@ -11,9 +11,9 @@ The user interface is currently in Italian only.
 ## Features
 
 - **RDP** in a tab, or full screen on all monitors through the Windows client.
-- **SSH, Telnet, Rlogin, RAW** through PuTTY, inside a tab. PuTTY is not included: msRemoteBook uses
+- **SSH, Telnet, Rlogin, RAW** through PuTTY, inside a tab. PuTTY is not included: imsRemoteBook uses
   PuTTYNG if mRemoteNG is installed, otherwise PuTTY 0.77 or later. You can also place `PuTTYNG.exe`
-  or `putty.exe` next to `msRemoteBook.exe`.
+  or `putty.exe` next to `imsRemoteBook.exe`.
 - **WSL** in a tab, for any installed distribution.
 - **RustDesk**: opens the installed client on the right ID, with your own server and key if you
   self-host. Passwords are not passed to it, because RustDesk only accepts them on the command line.
@@ -27,7 +27,7 @@ The user interface is currently in Italian only.
 - Supported: format versions 2.6 to 2.9 with AES/GCM encryption, the default. DPAPI-protected files
   are not supported.
 - Before every save, the previous version is copied next to the file (the last 20 are kept).
-- Properties that msRemoteBook does not show are left untouched.
+- Properties that imsRemoteBook does not show are left untouched.
 - A `confCons.xml` without its own password is encrypted with a publicly known key: anyone who has the
   file can read its passwords. Never attach it to an issue.
 
@@ -56,7 +56,7 @@ rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-The program is `target/x86_64-pc-windows-gnu/release/msRemoteBook.exe`. Run the tests with
+The program is `target/x86_64-pc-windows-gnu/release/imsRemoteBook.exe`. Run the tests with
 `cargo test`.
 
 ## License

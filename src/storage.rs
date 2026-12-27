@@ -13,7 +13,7 @@ pub const KEEP: usize = 20;
 pub fn save(path: &Path, text: &str) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let prefix = format!("{name}.msRemoteBook-");
+    let prefix = format!("{name}.imsRemoteBook-");
     if path.exists() {
         // Millisecondi a larghezza fissa: l'ordine alfabetico è anche quello temporale.
         let mut stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
@@ -24,7 +24,7 @@ pub fn save(path: &Path, text: &str) -> Result<()> {
         }
         fs::copy(path, copy)?;
     }
-    let tmp = dir.join(format!("{name}.msRemoteBook-tmp"));
+    let tmp = dir.join(format!("{name}.imsRemoteBook-tmp"));
     let written = fs::File::create(&tmp).and_then(|mut f| {
         f.write_all(text.as_bytes())?;
         f.sync_all()

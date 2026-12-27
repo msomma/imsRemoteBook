@@ -171,7 +171,7 @@ pub fn authorize_command(ppk: &str) -> Result<String, String> {
     }
     Ok(format!(
         "umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && {{ grep -qF '{public}' ~/.ssh/authorized_keys || \
-         printf '\\n%s\\n' '{kind} {public} msRemoteBook' >> ~/.ssh/authorized_keys; }} && echo Chiave autorizzata"
+         printf '\\n%s\\n' '{kind} {public} imsRemoteBook' >> ~/.ssh/authorized_keys; }} && echo Chiave autorizzata"
     ))
 }
 

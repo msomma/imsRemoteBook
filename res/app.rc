@@ -25,12 +25,12 @@ BEGIN
   BEGIN
     BLOCK "041004B0"
     BEGIN
-      VALUE "FileDescription", "msRemoteBook - remote connection manager"
+      VALUE "FileDescription", "imsRemoteBook - remote connection manager"
       VALUE "FileVersion", "0.5.0"
-      VALUE "InternalName", "msRemoteBook"
+      VALUE "InternalName", "imsRemoteBook"
       VALUE "LegalCopyright", "Licenza GPL-2.0-or-later"
-      VALUE "OriginalFilename", "msRemoteBook.exe"
-      VALUE "ProductName", "msRemoteBook"
+      VALUE "OriginalFilename", "imsRemoteBook.exe"
+      VALUE "ProductName", "imsRemoteBook"
       VALUE "ProductVersion", "0.5.0"
     END
   END

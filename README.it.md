@@ -1,4 +1,4 @@
-# msRemoteBook
+# imsRemoteBook
 
 [English](README.md)
 
@@ -7,7 +7,7 @@ mRemoteNG: albero e configurazione a sinistra, sessioni in schede a destra.
 
 ## Uso
 
-Avvia `msRemoteBook.exe` e apri il file dal menu File: la volta dopo si riapre da solo.
+Avvia `imsRemoteBook.exe` e apri il file dal menu File: la volta dopo si riapre da solo.
 
 - **Doppio clic o Invio** su una connessione la apre in una scheda. Le sessioni restano attive tutte
   insieme: per passare dall'una all'altra clicca la scheda, o la connessione nell'albero.
@@ -27,19 +27,19 @@ Avvia `msRemoteBook.exe` e apri il file dal menu File: la volta dopo si riapre d
   nasconde e la riapre; dal menu Vista si sposta a destra. La disposizione viene ricordata.
 - **Ctrl+S salva.** Le modifiche valgono subito, ma il file cambia solo quando salvi.
 
-Le scorciatoie valgono quando il focus è su msRemoteBook: dentro una sessione i tasti vanno al server.
+Le scorciatoie valgono quando il focus è su imsRemoteBook: dentro una sessione i tasti vanno al server.
 
 ## Salvataggio
 
 Prima di ogni salvataggio la versione precedente viene copiata accanto al file
-(`nome.xml.msRemoteBook-*.bak`, le ultime 20). Le proprietà che msRemoteBook non mostra restano come sono.
+(`nome.xml.imsRemoteBook-*.bak`, le ultime 20). Le proprietà che imsRemoteBook non mostra restano come sono.
 Se un altro programma ha cambiato il file nel frattempo, viene chiesto prima di sovrascrivere.
 
 ## Sessioni
 
 - **SSH, Telnet, Rlogin, RAW**: PuTTY dentro la scheda. Non è incluso: viene usato PuTTYNG se
   mRemoteNG è installato, altrimenti PuTTY (0.77 o successivo). Va bene anche `PuTTYNG.exe` o
-  `putty.exe` messo accanto a `msRemoteBook.exe`, o scelto dal menu Strumenti.
+  `putty.exe` messo accanto a `imsRemoteBook.exe`, o scelto dal menu Strumenti.
 - **RDP**: il controllo Desktop remoto di Windows (`mstscax`). "Connetti in una finestra separata"
   usa invece `mstsc`.
 - **WSL**: il terminale Linux di questo computer. Si indica il nome della distribuzione, o
@@ -88,7 +88,7 @@ rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-Il programma è `target/x86_64-pc-windows-gnu/release/msRemoteBook.exe`. Prove: `cargo test`.
+Il programma è `target/x86_64-pc-windows-gnu/release/imsRemoteBook.exe`. Prove: `cargo test`.
 
 ## Sicurezza
 

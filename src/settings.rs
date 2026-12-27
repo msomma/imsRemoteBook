@@ -1,8 +1,8 @@
-//! Impostazioni in `%APPDATA%\msRemoteBook\impostazioni.txt`, una `chiave=valore` per riga.
+//! Impostazioni in `%APPDATA%\imsRemoteBook\impostazioni.txt`, una `chiave=valore` per riga.
 
 use std::path::{Path, PathBuf};
 
-use ms_remote_book::plan::CheckMode;
+use ims_remote_book::plan::CheckMode;
 
 pub struct Settings {
     pub book: Option<PathBuf>,
@@ -40,7 +40,7 @@ fn first_file(list: impl IntoIterator<Item = Option<PathBuf>>) -> Option<PathBuf
 }
 
 fn path() -> Option<PathBuf> {
-    Some(env_dir("APPDATA")?.join("msRemoteBook").join("impostazioni.txt"))
+    Some(env_dir("APPDATA")?.join("imsRemoteBook").join("impostazioni.txt"))
 }
 
 /// Le impostazioni di quando il programma si chiamava Rubrica (fino alla 0.4.4).

@@ -22,5 +22,5 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("msRemoteBook funziona solo su Windows.");
+    eprintln!("imsRemoteBook funziona solo su Windows.");
 }

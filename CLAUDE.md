@@ -1,4 +1,4 @@
-# msRemoteBook
+# imsRemoteBook
 
 Client Windows (RDP e SSH in schede) in Rust, compatibile con i `confCons.xml` di mRemoteNG.
 Fino alla 0.4.4 si chiamava Rubrica. `README.md` è in inglese e `README.it.md` in italiano: vanno
