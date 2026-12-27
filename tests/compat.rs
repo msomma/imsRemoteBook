@@ -1,4 +1,4 @@
-use rubrica::{confcons::{Book, Error}, plan, storage};
+use rubrica::{confcons::{Book, Error}, plan, props, storage};
 
 const BASE: &str = include_str!("fixtures/base.xml");
 const LOCKED: &str = include_str!("fixtures/protetto.xml");
@@ -147,6 +147,7 @@ fn file_reale() {
         launch += match plan::kind(b.get(i, "Protocol")) {
             Some(plan::Kind::Rdp) => plan::mstsc_args(&b, i, false).is_ok() && plan::rdp_file(&b, i, None, "", false).is_ok(),
             Some(plan::Kind::Putty(_)) => plan::putty_args(&b, i, None).is_ok(),
+            Some(plan::Kind::Wsl) => plan::wsl_args(&b, i).is_ok(),
             Some(plan::Kind::Web(_)) => plan::host(&b, i).is_ok(),
             None => false,
         } as usize;
@@ -164,4 +165,70 @@ fn versione_uguale_ovunque() {
         assert!(rc.contains(&s), "manca in app.rc: {s}");
     }
     assert!(include_str!("../res/app.manifest").contains(&format!("version=\"{v}.0\"")));
+}
+
+const PPK: &str = "PuTTY-User-Key-File-3: ssh-ed25519\r\nEncryption: none\r\nComment: prova\r\nPublic-Lines: 2\r\nAAAAC3Nza\r\nC1lZDI1+/=\r\nPrivate-Lines: 1\r\nsegreto\r\n";
+
+#[test]
+fn chiave_ssh() {
+    let key = props::PROPS.iter().find(|p| p.key == props::SSH_KEY).unwrap();
+    let mut b = Book::parse(BASE, None).unwrap();
+    let uno = find(&b, "Server Uno");
+    assert!(props::apply(&mut b, uno, key, "C:\\le mie\\k.ppk").unwrap());
+    // Le altre opzioni restano, e PuTTY riceve la chiave come un solo argomento.
+    assert_eq!(b.get(uno, "SSHOptions"), "-i \"C:\\le mie\\k.ppk\" -L \"80:a b:80\" -N");
+    let a = plan::putty_args(&b, uno, None).unwrap();
+    assert!(a.windows(2).any(|w| w == ["-i", "C:\\le mie\\k.ppk"]) && a.contains(&"80:a b:80".to_string()));
+    assert!(!props::apply(&mut b, uno, key, "C:\\le mie\\k.ppk").unwrap());
+    assert!(props::apply(&mut b, uno, key, "").unwrap());
+    assert_eq!(b.get(uno, "SSHOptions"), "-L \"80:a b:80\" -N");
+
+    // Impostata sulla cartella e fatta ereditare.
+    let folder = find(&b, "Clienti");
+    props::apply(&mut b, folder, key, "C:\\k.ppk").unwrap();
+    assert_eq!(props::inherit_all(&mut b, folder, key), 2);
+    assert_eq!(plan::ssh_key(&b, uno).as_deref(), Some("C:\\k.ppk"));
+    assert_eq!(plan::ssh_key(&b, find(&b, "Cattivo")).as_deref(), Some("C:\\k.ppk"));
+    let again = Book::parse(&b.to_xml(), None).unwrap();
+    assert_eq!(plan::ssh_key(&again, find(&again, "Server Uno")).as_deref(), Some("C:\\k.ppk"));
+
+    let c = plan::authorize_command(PPK).unwrap();
+    assert!(c.contains("'ssh-ed25519 AAAAC3NzaC1lZDI1+/= rubrica'") && !c.contains("segreto"));
+    assert!(plan::authorize_command(&PPK.replace("AAAAC3Nza", "';rm -rf ~;'")).is_err());
+}
+
+#[test]
+fn winscp_wsl_e_controllo() {
+    let mut b = Book::parse(BASE, None).unwrap();
+    let (uno, due) = (find(&b, "Server Uno"), find(&b, "Desktop Due"));
+    assert_eq!(plan::winscp_args(&b, uno, Some("PIPE")).unwrap(), ["sftp://127.0.0.1:2222/", "/newinstance", "/username=admin", "/password=PIPE", "/passwordsfromfiles"]);
+    assert!(plan::winscp_args(&b, due, None).is_err());
+    assert_eq!(plan::probe_target(&b, due), Some(("rdp.example.test".into(), 63389)));
+    assert_eq!(plan::probe_target(&b, find(&b, "Clienti")), None);
+    b.set(uno, "Protocol", "WSL");
+    b.set(uno, "Hostname", "Ubuntu-24.04");
+    assert_eq!(plan::wsl_args(&b, uno).unwrap(), ["-d", "Ubuntu-24.04", "-u", "admin", "--cd", "~"]);
+    assert_eq!(plan::probe_target(&b, uno), None);
+    b.set(uno, "Hostname", "");
+    b.set(uno, "Username", "");
+    assert_eq!(plan::wsl_args(&b, uno).unwrap(), ["--cd", "~"]);
+    b.set(uno, "Hostname", "--shutdown");
+    assert!(plan::wsl_args(&b, uno).is_err());
+}
+
+#[test]
+fn server_che_rispondono() {
+    let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (a, z) = (("127.0.0.1".to_string(), open.local_addr().unwrap().port()), ("127.0.0.1".to_string(), closed));
+    let mut c = rubrica::check::Checker::default();
+    c.start([a.clone(), a.clone(), z.clone()]);
+    for _ in 0..100 {
+        c.collect();
+        if c.state.len() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!((c.state[&a], c.state[&z]), (true, false));
 }

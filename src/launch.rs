@@ -36,8 +36,69 @@ pub fn connect(book: &Book, i: usize, settings: &Settings, all_monitors: bool) -
             win::open_url(&url).map_err(|e| e.to_string())?;
             Ok(format!("{name}: aperto nel browser"))
         }
+        Some(Kind::Wsl) => {
+            use std::os::windows::process::CommandExt;
+            Command::new(system32("wsl.exe"))
+                .args(plan::wsl_args(book, i)?)
+                .creation_flags(0x10) // CREATE_NEW_CONSOLE
+                .spawn()
+                .map_err(|e| format!("La WSL non parte: {e}"))?;
+            Ok(format!("{name}: WSL avviata"))
+        }
         None => Err(format!("Protocollo {protocol} non supportato")),
     }
+}
+
+fn system32(name: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    PathBuf::from(root).join("System32").join(name)
+}
+
+pub fn wsl_path() -> PathBuf {
+    system32("wsl.exe")
+}
+
+/// WSL per una scheda. Passa da conhost perché Windows Terminal non si può incorporare.
+pub fn wsl(book: &Book, i: usize) -> Result<Child, String> {
+    let args = plan::wsl_args(book, i)?;
+    if !wsl_path().is_file() {
+        return Err("La WSL non è installata su questo computer".into());
+    }
+    Command::new(system32("conhost.exe")).arg(wsl_path()).args(args).spawn().map_err(|e| format!("La WSL non parte: {e}"))
+}
+
+/// Controlla che la chiave ci sia e che sia nel formato di PuTTY.
+pub fn check_key(path: &str) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("Chiave SSH non leggibile ({path}): {e}"))?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if text.starts_with("PuTTY-User-Key-File-") {
+        Ok(text)
+    } else if text.starts_with("-----BEGIN") {
+        Err("Questa chiave è in formato OpenSSH: aprila con PuTTYgen (Load) e salvala come .ppk (Save private key)".into())
+    } else {
+        Err("Questo file non è una chiave privata .ppk".into())
+    }
+}
+
+/// Apre WinSCP già collegato al server.
+pub fn winscp(book: &Book, i: usize, settings: &Settings) -> Result<String, String> {
+    plan::winscp_args(book, i, None)?;
+    let exe = settings.find_winscp().ok_or("WinSCP non trovato: installalo da winscp.net o indicalo dal menu Strumenti")?;
+    if let Some(k) = plan::ssh_key(book, i) {
+        check_key(&k)?;
+    }
+    let password = book.password(i).map_err(|e| e.to_string())?;
+    if password.contains(['\r', '\n']) {
+        return Err("La password contiene un a capo: WinSCP non può riceverla".into());
+    }
+    let pipe = if password.is_empty() { None } else { Some(win::SecretPipe::new().map_err(|e| format!("Pipe non creata: {e}"))?) };
+    let args = plan::winscp_args(book, i, pipe.as_ref().map(|p| p.path.as_str()))?;
+    let child = Command::new(&exe).args(args).spawn().map_err(|e| format!("WinSCP non parte: {e}"))?;
+    if let Some(pipe) = pipe {
+        let pid = child.id();
+        std::thread::spawn(move || pipe.serve(&password, pid, Duration::from_secs(30)));
+    }
+    Ok(format!("{}: WinSCP avviato", book.get(i, "Name")))
 }
 
 pub struct Putty {
@@ -55,6 +116,9 @@ pub fn putty(book: &Book, i: usize, settings: &Settings, parent: Option<isize>) 
         "SSH1" | "SSH2" => book.password(i).map_err(|e| e.to_string())?,
         _ => String::new(),
     };
+    if let Some(k) = plan::ssh_key(book, i).filter(|_| plan::is_ssh(book, i)) {
+        check_key(&k)?;
+    }
     let caps = putty_caps(&exe).map_err(|e| format!("Non riesco a leggere PuTTY: {e}"))?;
     let mut note = "";
     let mut pipe = None;
@@ -82,8 +146,7 @@ pub fn putty(book: &Book, i: usize, settings: &Settings, parent: Option<isize>) 
 }
 
 pub fn mstsc_path() -> PathBuf {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    PathBuf::from(root).join("System32").join("mstsc.exe")
+    system32("mstsc.exe")
 }
 
 fn mstsc() -> Command {

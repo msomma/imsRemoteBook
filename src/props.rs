@@ -2,7 +2,7 @@
 
 use crate::{
     confcons::Book,
-    plan::{kind, Kind},
+    plan::{kind, ssh_key, with_ssh_key, Kind},
 };
 
 pub enum Edit {
@@ -38,7 +38,7 @@ use For::*;
 
 const PROTOCOLS: &[(&str, &str)] = &[
     ("RDP", "RDP"), ("SSH2", "SSH"), ("SSH1", "SSH versione 1"), ("Telnet", "Telnet"), ("Rlogin", "Rlogin"),
-    ("RAW", "RAW"), ("HTTP", "HTTP"), ("HTTPS", "HTTPS"),
+    ("RAW", "RAW"), ("HTTP", "HTTP"), ("HTTPS", "HTTPS"), ("WSL", "WSL (questo computer)"),
 ];
 const RESOLUTIONS: &[(&str, &str)] = &[
     ("FitToWindow", "Adatta alla scheda"), ("SmartSize", "Ridimensiona l'immagine"), ("Fullscreen", "Schermo intero"),
@@ -57,10 +57,13 @@ const SOUND: &[(&str, &str)] = &[
 ];
 const GATEWAY: &[(&str, &str)] = &[("Never", "Mai"), ("Always", "Sempre"), ("Detect", "Rileva")];
 
+/// Non è un attributo del file: è l'opzione `-i` dentro `SSHOptions`.
+pub const SSH_KEY: &str = "SSHKey";
+
 pub static PROPS: &[Prop] = &[
     p("Schermo", "Name", "Nome", Text, All, "Il nome mostrato nell'albero delle connessioni."),
     p("Schermo", "Descr", "Descrizione", Text, All, "Una nota libera. Si può cercare."),
-    p("Connessione", "Hostname", "Nome host / IP", Text, All, "L'indirizzo a cui connettersi."),
+    p("Connessione", "Hostname", "Nome host / IP", Text, All, "L'indirizzo a cui connettersi. Per la WSL è il nome della distribuzione, o vuoto per quella predefinita."),
     p("Connessione", "Port", "Porta", Port, All, "La porta del servizio."),
     p("Connessione", "Username", "Nome utente", Text, All, "L'utente con cui accedere."),
     p("Connessione", "Password", "Password", Password, All, "Salvata cifrata nel file di connessioni."),
@@ -70,6 +73,7 @@ pub static PROPS: &[Prop] = &[
     p("Protocollo", "UseCredSsp", "Usa CredSSP", Bool, Rdp, "Autenticazione a livello di rete (NLA). Di solito va lasciata attiva."),
     p("Protocollo", "RDPAuthenticationLevel", "Verifica del server", Choice(AUTH), Rdp, "Cosa fare se il certificato del server non è verificabile."),
     p("Protocollo", "PuttySession", "Sessione PuTTY", Text, Putty, "La sessione salvata in PuTTY da cui prendere caratteri, colori e chiavi."),
+    p("Protocollo", SSH_KEY, "Chiave SSH", Text, Putty, "File .ppk usato al posto della password. Clic per sceglierlo; impostato su una cartella può valere per tutto il contenuto (tasto destro)."),
     p("Protocollo", "SSHOptions", "Opzioni SSH", Text, Putty, "Argomenti aggiuntivi per PuTTY, per esempio -L 8080:localhost:80."),
     p("Gateway", "RDGatewayUsageMethod", "Usa gateway", Choice(GATEWAY), Rdp, "Quando passare da un Gateway Desktop remoto."),
     p("Gateway", "RDGatewayHostname", "Host del gateway", Text, Rdp, "L'indirizzo del Gateway Desktop remoto."),
@@ -90,6 +94,16 @@ pub static PROPS: &[Prop] = &[
 pub const YES_NO: &[(&str, &str)] = &[("true", "Sì"), ("false", "No")];
 
 impl Prop {
+    /// L'attributo del file che contiene questa proprietà.
+    pub fn attr(&self) -> &'static str {
+        if self.key == SSH_KEY { "SSHOptions" } else { self.key }
+    }
+
+    /// Il valore da modificare (non per le password).
+    pub fn value(&self, book: &Book, i: usize) -> String {
+        if self.key == SSH_KEY { ssh_key(book, i).unwrap_or_default() } else { book.get(i, self.key).to_owned() }
+    }
+
     pub fn applies(&self, book: &Book, i: usize) -> bool {
         match self.only {
             All => true,
@@ -108,12 +122,27 @@ impl Prop {
     }
 
     pub fn display(&self, book: &Book, i: usize) -> String {
-        let v = book.get(i, self.key);
+        let v = self.value(book, i);
         match self.edit {
             Password if !v.is_empty() => "••••••••".into(),
-            _ => self.choices().iter().find(|(k, _)| k.eq_ignore_ascii_case(v)).map_or(v, |(_, l)| l).to_owned(),
+            _ => self.choices().iter().find(|(k, _)| k.eq_ignore_ascii_case(&v)).map_or(v.clone(), |(_, l)| l.to_string()),
         }
     }
+}
+
+/// Fa ereditare la proprietà a tutto il contenuto della cartella. I valori propri restano nel file
+/// e tornano attivi togliendo l'eredità.
+pub fn inherit_all(book: &mut Book, folder: usize, prop: &Prop) -> usize {
+    let inside: Vec<usize> = book.order().into_iter().filter(|i| *i != folder && book.is_inside(*i, folder)).collect();
+    let mut count = 0;
+    for i in inside {
+        if !prop.applies(book, i) || book.inherits(i, prop.attr()) {
+            continue;
+        }
+        book.set_inherit(i, prop.attr(), true);
+        count += !book.nodes[i].is_folder as usize;
+    }
+    count
 }
 
 fn default_port(protocol: &str) -> Option<&'static str> {
@@ -138,8 +167,16 @@ pub fn apply(book: &mut Book, i: usize, prop: &Prop, value: &str) -> Result<bool
         book.set_password(i, value);
         return Ok(true);
     }
-    if book.get(i, prop.key) == value {
+    if prop.value(book, i) == value {
         return Ok(false);
+    }
+    if prop.key == SSH_KEY {
+        if value.contains(['"', '\'']) {
+            return Err("Il percorso della chiave non può contenere virgolette".into());
+        }
+        let options = with_ssh_key(book.get(i, "SSHOptions"), value);
+        book.set(i, "SSHOptions", &options);
+        return Ok(true);
     }
     match prop.key {
         "Name" if value.is_empty() => return Err("Il nome non può essere vuoto".into()),

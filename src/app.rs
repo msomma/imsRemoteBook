@@ -12,9 +12,10 @@ use std::{
 };
 
 use rubrica::{
+    check::{Checker, Target},
     confcons::{Book, Error},
     plan::{self, Kind},
-    props::{self, Edit, Prop, PROPS},
+    props::{self, Edit, Prop, PROPS, SSH_KEY},
     storage,
 };
 use windows_sys::Win32::{
@@ -49,6 +50,7 @@ const CONNECT: u16 = 10;
 const CONNECT_NEW: u16 = 11;
 const CONNECT_WINDOW: u16 = 12;
 const CONNECT_MONITORS: u16 = 18;
+const TRANSFER: u16 = 19;
 const RECONNECT: u16 = 13;
 const FULLSCREEN: u16 = 14;
 const CLOSE_TAB: u16 = 15;
@@ -65,9 +67,15 @@ const COLLAPSE: u16 = 27;
 const COPY_HOST: u16 = 30;
 const COPY_USER: u16 = 31;
 const COPY_PASSWORD: u16 = 32;
+const COPY_AUTHORIZE: u16 = 33;
 const PICK_PUTTY: u16 = 40;
 const RDP_FILE: u16 = 41;
 const ABOUT: u16 = 42;
+const INHERIT_ALL: u16 = 46;
+const BROWSE_KEY: u16 = 47;
+const PICK_WINSCP: u16 = 48;
+const CHECK_ON: u16 = 49;
+const CHECK_NOW: u16 = 50;
 const BAR_HIDE: u16 = 44;
 const BAR_SIDE: u16 = 45;
 const INHERIT: u16 = 43;
@@ -135,7 +143,11 @@ struct App {
     /// Una sessione sta lavorando e può far girare messaggi: rimanda tutto ciò che tocca i dati.
     busy: Cell<bool>,
     relayout: Cell<bool>,
-    repaint: Cell<bool>,
+    /// Giri del timer mancanti ai ridisegni della sessione visibile.
+    repaint: Cell<u8>,
+    checker: RefCell<Checker>,
+    next_check: Cell<Option<Instant>>,
+    dots: Cell<HIMAGELIST>,
     /// Posizione dei divisori, in pixel a 96 dpi.
     column: Cell<i32>,
     config: Cell<i32>,
@@ -192,9 +204,16 @@ fn image_for(protocol: &str) -> i32 {
         Some(Kind::Rdp) => 2,
         Some(Kind::Putty(_)) => 3,
         Some(Kind::Web(_)) => 0,
+        Some(Kind::Wsl) => 5,
         None => 4,
     }
 }
+
+const REPAINT: u8 = 5;
+
+/// Ogni quanto ricontrollare i server. Non più spesso: molte connessioni a vuoto possono far
+/// scattare le difese di un server (per esempio fail2ban).
+const CHECK_EVERY: Duration = Duration::from_secs(300);
 
 // ---- Avvio -------------------------------------------------------------------------------------
 
@@ -270,14 +289,15 @@ fn menu() -> HMENU {
             (RENAME, "&Rinomina\tF2"), (DELETE, "&Elimina\tCanc"), (0, ""), (SORT, "&Ordina per nome"),
             (0, ""), (COPY_HOST, "Copia &host"), (COPY_USER, "Copia &utente"), (COPY_PASSWORD, "Copia &password"),
         ]),
-        ("&Vista", &[(BAR_HIDE, "&Nascondi la barra laterale\tF9"), (BAR_SIDE, "Barra laterale a &destra")]),
+        ("&Vista", &[(BAR_HIDE, "&Nascondi la barra laterale\tF9"), (BAR_SIDE, "Barra laterale a &destra"), (0, ""),
+            (CHECK_ON, "Mostra quali server &rispondono"), (CHECK_NOW, "&Controlla adesso\tF6")]),
         ("&Sessioni", &[
             (CONNECT, "&Connetti\tInvio"), (CONNECT_NEW, "Connetti in un'&altra scheda"), (CONNECT_WINDOW, "Connetti in una &finestra separata"),
-            (CONNECT_MONITORS, "Connetti su tutti i &monitor (RDP)"),
+            (CONNECT_MONITORS, "Connetti su tutti i &monitor (RDP)"), (TRANSFER, "&Trasferisci file (SSH)"),
             (0, ""), (RECONNECT, "&Riconnetti"), (FULLSCREEN, "&Schermo intero (RDP)"), (NEXT_TAB, "Scheda s&uccessiva\tCtrl+Tab"), (CLOSE_TAB, "C&hiudi scheda\tCtrl+W"),
             (CLOSE_OTHERS, "Chiudi le &altre schede"),
         ]),
-        ("S&trumenti", &[(PICK_PUTTY, "Scegli &PuTTY..."), (RDP_FILE, "Finestra separata: usa le &opzioni della connessione (.rdp)")]),
+        ("S&trumenti", &[(PICK_PUTTY, "Scegli &PuTTY..."), (PICK_WINSCP, "Scegli &WinSCP..."), (RDP_FILE, "Finestra separata: usa le &opzioni della connessione (.rdp)")]),
         ("&Aiuto", &[(ABOUT, "&Informazioni")]),
     ];
     // SAFETY: menu creati e collegati qui; la finestra ne diventa proprietaria.
@@ -300,6 +320,29 @@ fn popup(entries: &[(u16, &str)]) -> HMENU {
         }
         m
     }
+}
+
+/// I pallini dell'albero: 1 ancora ignoto (grigio), 2 risponde (verde pieno), 3 non risponde
+/// (anello rosso, distinguibile anche senza colori). Lo 0 non viene mai disegnato.
+unsafe fn dot_images(size: i32) -> HIMAGELIST {
+    let list = ImageList_Create(size, size, ILC_COLOR32, 4, 0);
+    let (center, outer) = ((size - 1) as f32 / 2.0, size as f32 * 0.30);
+    for (rgb, inner) in [(0, outer), (0xA8A8A8u32, outer * 0.55), (0x2FA84Fu32, 0.0), (0xD13B3Bu32, outer * 0.5)] {
+        let cover = |r: f32, d: f32| (r + 0.5 - d).clamp(0.0, 1.0);
+        let pixels: Vec<u32> = (0..size * size)
+            .map(|n| {
+                let d = ((n % size) as f32 - center).hypot((n / size) as f32 - center);
+                let hole = if inner > 0.0 { cover(inner, d) } else { 0.0 };
+                let a = cover(outer, d) * (1.0 - hole);
+                let part = |shift: u32| (((rgb >> shift) & 0xFF) as f32 * a) as u32;
+                ((a * 255.0) as u32) << 24 | part(16) << 16 | part(8) << 8 | part(0)
+            })
+            .collect();
+        let bitmap = CreateBitmap(size, size, 1, 32, pixels.as_ptr() as _);
+        ImageList_Add(list, bitmap, null_mut());
+        DeleteObject(bitmap);
+    }
+    list
 }
 
 impl App {
@@ -361,6 +404,9 @@ impl App {
             busy: Cell::default(),
             relayout: Cell::default(),
             repaint: Cell::default(),
+            checker: RefCell::default(),
+            next_check: Cell::default(),
+            dots: Cell::new(0),
             column,
             config,
             last_focus: Cell::new(null_mut()),
@@ -409,6 +455,12 @@ impl App {
             }
             let images = self.load_images();
             send(self.tree, TVM_SETIMAGELIST, TVSIL_NORMAL as usize, images);
+            let dots = dot_images(self.px(14));
+            send(self.tree, TVM_SETIMAGELIST, TVSIL_STATE as usize, dots);
+            let old = self.dots.replace(dots);
+            if old != 0 {
+                ImageList_Destroy(old);
+            }
             let old = self.images.replace(images);
             if old != 0 {
                 ImageList_Destroy(old);
@@ -421,7 +473,7 @@ impl App {
 
     /// 0 mondo, 1 cartella, 2 Desktop remoto, 3 PuTTY, 4 sconosciuto. Usa le icone dei programmi.
     unsafe fn load_images(&self) -> HIMAGELIST {
-        let list = ImageList_Create(self.px(16), self.px(16), ILC_COLOR32 | ILC_MASK, 5, 0);
+        let list = ImageList_Create(self.px(16), self.px(16), ILC_COLOR32 | ILC_MASK, 6, 0);
         let stock = |id| {
             let mut i: SHSTOCKICONINFO = std::mem::zeroed();
             i.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
@@ -436,7 +488,7 @@ impl App {
             if icon.is_null() { stock(SIID_APPLICATION) } else { icon }
         };
         let putty = self.settings.borrow().find_putty();
-        for icon in [stock(SIID_WORLD), stock(SIID_FOLDER), of_exe(Some(launch::mstsc_path())), of_exe(putty), stock(SIID_DOCNOASSOC)] {
+        for icon in [stock(SIID_WORLD), stock(SIID_FOLDER), of_exe(Some(launch::mstsc_path())), of_exe(putty), stock(SIID_DOCNOASSOC), of_exe(Some(launch::wsl_path()))] {
             let icon = if icon.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { icon };
             ImageList_ReplaceIcon(list, -1, icon);
             DestroyIcon(icon);
@@ -528,7 +580,7 @@ impl App {
             for h in panes {
                 place(h, pane.left, pane.top, pane.right - pane.left, bottom - pane.top);
             }
-            self.repaint.set(true);
+            self.repaint.set(REPAINT);
         }
     }
 
@@ -616,6 +668,7 @@ impl App {
         self.fill_tree();
         self.fill_props();
         self.status(&format!("{total} connessioni{note}"));
+        self.next_check.set(Some(Instant::now()));
         self.save_settings();
     }
 
@@ -681,6 +734,7 @@ impl App {
             image: i32,
             open: bool,
             bold: bool,
+            dot: u32,
         }
         let query = text_of(self.search);
         let filtered = !query.trim().is_empty();
@@ -698,6 +752,7 @@ impl App {
                     image: if b.nodes[i].is_folder { 1 } else { image_for(b.get(i, "Protocol")) },
                     open: b.nodes[i].is_folder && (filtered || b.nodes[i].expanded),
                     bold: live.contains(&i),
+                    dot: self.dot(b, i),
                 })
                 .collect();
             (wide(&b.name), items)
@@ -705,7 +760,7 @@ impl App {
         self.building.set(true);
         send(self.tree, WM_SETREDRAW, 0, 0);
         send(self.tree, TVM_DELETEITEM, 0, TVI_ROOT);
-        let insert = |parent: HTREEITEM, text: &[u16], image: i32, param: isize, bold: bool| {
+        let insert = |parent: HTREEITEM, text: &[u16], image: i32, param: isize, bold: bool, dot: u32| {
             // SAFETY: struttura azzerata; `text` vive oltre la chiamata, che lo copia.
             let mut t: TVINSERTSTRUCTW = unsafe { std::mem::zeroed() };
             t.hParent = parent;
@@ -713,8 +768,8 @@ impl App {
             t.Anonymous.item = TVITEMW {
                 mask: TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_PARAM | TVIF_STATE,
                 hItem: 0,
-                state: if bold { TVIS_BOLD } else { 0 },
-                stateMask: TVIS_BOLD,
+                state: if bold { TVIS_BOLD } else { 0 } | dot << 12,
+                stateMask: TVIS_BOLD | TVIS_STATEIMAGEMASK,
                 pszText: text.as_ptr() as _,
                 cchTextMax: 0,
                 iImage: image,
@@ -724,11 +779,11 @@ impl App {
             };
             send(self.tree, TVM_INSERTITEMW, 0, &t as *const _ as isize)
         };
-        let root = insert(TVI_ROOT, &root_name, 0, ROOT, false);
+        let root = insert(TVI_ROOT, &root_name, 0, ROOT, false, 0);
         let mut map = HashMap::new();
         for it in &list {
             let parent = it.parent.and_then(|p| map.get(&p).copied()).unwrap_or(root);
-            map.insert(it.node, insert(parent, &it.text, it.image, it.node as isize, it.bold));
+            map.insert(it.node, insert(parent, &it.text, it.image, it.node as isize, it.bold, it.dot));
         }
         send(self.tree, TVM_EXPAND, TVE_EXPAND as usize, root);
         for it in list.iter().filter(|i| i.open) {
@@ -768,11 +823,57 @@ impl App {
         self.fill_props();
     }
 
+    /// Pallino da mostrare: 0 nessuno, poi come in `dot_images`.
+    fn dot(&self, b: &Book, i: usize) -> u32 {
+        if !self.settings.borrow().check {
+            return 0;
+        }
+        match plan::probe_target(b, i).map(|t| self.checker.borrow().state.get(&t).copied()) {
+            None => 0,
+            Some(None) => 1,
+            Some(Some(true)) => 2,
+            Some(Some(false)) => 3,
+        }
+    }
+
+    /// Controlla i server: tutti, o solo quello di `node`.
+    fn check_servers(&self, node: Option<usize>) {
+        let targets: Vec<Target> = {
+            let b = self.book.borrow();
+            let Some(b) = b.as_ref() else { return };
+            let nodes = node.map_or_else(|| b.order(), |n| vec![n]);
+            nodes.into_iter().filter_map(|i| plan::probe_target(b, i)).collect()
+        };
+        self.checker.borrow_mut().start(targets);
+        if node.is_none() {
+            self.next_check.set(Some(Instant::now() + CHECK_EVERY));
+        }
+    }
+
+    /// Parte periodica del controllo: raccoglie i risultati e, quando è ora, ricomincia.
+    fn check_tick(&self) {
+        let changed = self.checker.borrow_mut().collect();
+        if !changed.is_empty() {
+            let nodes: Vec<usize> = {
+                let b = self.book.borrow();
+                b.as_ref().map_or(Vec::new(), |b| b.order().into_iter().filter(|i| plan::probe_target(b, *i).is_some_and(|t| changed.contains(&t))).collect())
+            };
+            for i in nodes {
+                self.update_item(i);
+            }
+        }
+        let due = self.next_check.get().is_some_and(|t| t <= Instant::now());
+        // SAFETY: semplice interrogazione.
+        if due && self.settings.borrow().check && unsafe { IsIconic(self.main) } == 0 {
+            self.check_servers(None);
+        }
+    }
+
     fn update_item(&self, node: usize) {
         let info = {
             let b = self.book.borrow();
             let Some(b) = b.as_ref() else { return };
-            (wide(b.get(node, "Name")), if b.nodes[node].is_folder { 1 } else { image_for(b.get(node, "Protocol")) })
+            (wide(b.get(node, "Name")), if b.nodes[node].is_folder { 1 } else { image_for(b.get(node, "Protocol")) }, self.dot(b, node))
         };
         let bold = self.sessions.borrow().iter().any(|s| s.node == node);
         let Some(h) = self.items.borrow().get(&node).copied() else { return };
@@ -783,8 +884,8 @@ impl App {
         t.pszText = info.0.as_ptr() as _;
         t.iImage = info.1;
         t.iSelectedImage = info.1;
-        t.state = if bold { TVIS_BOLD } else { 0 };
-        t.stateMask = TVIS_BOLD;
+        t.state = if bold { TVIS_BOLD } else { 0 } | info.2 << 12;
+        t.stateMask = TVIS_BOLD | TVIS_STATEIMAGEMASK;
         send(self.tree, TVM_SETITEMW, 0, &t as *const _ as isize);
     }
 
@@ -847,7 +948,7 @@ impl App {
                     rows.push(Row::Category(category));
                 }
                 if !collapsed.contains(category) {
-                    let inherited = if b.inherits(i, p.key) { "  (dalla cartella)" } else { "" };
+                    let inherited = if b.inherits(i, p.attr()) { "  (dalla cartella)" } else { "" };
                     cells.push((wide(format!("    {}", p.label)), wide(p.display(b, i) + inherited)));
                     rows.push(Row::Prop(p));
                 }
@@ -933,9 +1034,12 @@ impl App {
                         return;
                     }
                 },
-                _ => b.get(node, prop.key).to_owned(),
+                _ => prop.value(b, node),
             }
         };
+        if prop.key == SSH_KEY && value.is_empty() {
+            return self.browse_key(node);
+        }
         // SAFETY: strutture locali; finestre create e possedute da `main`.
         unsafe {
             let mut r = RECT { left: LVIR_BOUNDS as i32, top: 1, right: 0, bottom: 0 };
@@ -997,25 +1101,81 @@ impl App {
         if !keep {
             return;
         }
+        self.apply(ed.node, ed.prop, &value);
+    }
+
+    fn apply(&self, node: usize, prop: &Prop, value: &str) {
         let r = match self.book.borrow_mut().as_mut() {
-            Some(b) => props::apply(b, ed.node, ed.prop, &value),
+            Some(b) => props::apply(b, node, prop, value),
             None => return,
         };
         match r {
             Ok(false) => {}
             Ok(true) => {
                 self.set_dirty(true);
-                self.update_item(ed.node);
+                self.update_item(node);
                 self.fill_props();
+                if matches!(prop.key, "Hostname" | "Port" | "Protocol") && self.settings.borrow().check {
+                    self.check_servers(Some(node));
+                }
+                if prop.key == SSH_KEY && !value.is_empty() {
+                    if let Err(e) = launch::check_key(value) {
+                        self.report(Err(e));
+                    }
+                }
             }
             Err(e) => self.status(&e),
         }
     }
 
+    fn selected_prop(&self) -> Option<&'static Prop> {
+        let row = send(self.list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+        match self.rows.borrow().get(row as usize) {
+            Some(Row::Prop(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn browse_key(&self, node: usize) {
+        let picked = rfd::FileDialog::new().set_title("Chiave privata SSH").add_filter("Chiavi di PuTTY", &["ppk"]).add_filter("Tutti i file", &["*"]).pick_file();
+        if let (Some(file), Some(prop)) = (picked, PROPS.iter().find(|p| p.key == SSH_KEY)) {
+            self.apply(node, prop, &file.display().to_string());
+        }
+    }
+
+    fn inherit_all(&self) {
+        let (Some(prop), Some(node)) = (self.selected_prop(), self.current.get()) else { return };
+        let name = self.book.borrow().as_ref().map_or(String::new(), |b| b.get(node, "Name").to_owned());
+        let what = if prop.key == SSH_KEY { "Chiave SSH e Opzioni SSH" } else { prop.label };
+        let q = format!("Tutto il contenuto della cartella \"{name}\" userà il valore della cartella per: {what}.\n\nContinuare?");
+        if message(self.main, &q, MB_ICONQUESTION | MB_YESNO) != IDYES {
+            return;
+        }
+        let count = self.book.borrow_mut().as_mut().map_or(0, |b| props::inherit_all(b, node, prop));
+        self.set_dirty(true);
+        self.fill_tree();
+        self.status(&format!("{count} connessioni ora ereditano: {what}"));
+    }
+
+    /// Copia il comando che fa accettare la chiave al server.
+    fn copy_authorize(&self) {
+        let key = match (self.book.borrow().as_ref(), self.current.get()) {
+            (Some(b), Some(i)) => plan::ssh_key(b, i),
+            _ => return,
+        };
+        let r = key
+            .ok_or_else(|| "Scegli prima la chiave SSH nella configurazione".to_owned())
+            .and_then(|k| launch::check_key(&k))
+            .and_then(|text| plan::authorize_command(&text))
+            .and_then(|c| win::set_clipboard(self.main, &c, false).map_err(|e| e.to_string()))
+            .map(|_| "Comando copiato: incollalo nel terminale del server per autorizzare la chiave".into());
+        self.report(r);
+    }
+
     fn toggle_inherit(&self) {
         let row = send(self.list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
         let key = match self.rows.borrow().get(row as usize) {
-            Some(Row::Prop(p)) => p.key,
+            Some(Row::Prop(p)) => p.attr(),
             _ => return,
         };
         if let (Some(b), Some(i)) = (self.book.borrow_mut().as_mut(), self.current.get()) {
@@ -1027,17 +1187,25 @@ impl App {
     }
 
     fn props_menu(&self) {
-        let row = send(self.list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-        let state = {
-            let (rows, book) = (self.rows.borrow(), self.book.borrow());
-            match (rows.get(row as usize), book.as_ref(), self.current.get()) {
-                // Nome e host sono propri di ogni connessione.
-                (Some(Row::Prop(p)), Some(b), Some(i)) if !matches!(p.key, "Name" | "Hostname") && b.nodes[i].parent.is_some() => Some(b.inherits(i, p.key)),
-                _ => None,
+        let Some(p) = self.selected_prop() else { return };
+        let (mut entries, mut on) = (Vec::new(), false);
+        if let (Some(b), Some(i)) = (self.book.borrow().as_ref(), self.current.get()) {
+            if p.key == SSH_KEY {
+                entries.push((BROWSE_KEY, "Scegli il file..."));
             }
-        };
-        if let Some(on) = state {
-            self.track(&[(INHERIT, "Eredita dalla cartella")], &[], if on { INHERIT } else { 0 });
+            // Nome e host sono propri di ogni connessione.
+            if !matches!(p.key, "Name" | "Hostname") {
+                if b.nodes[i].parent.is_some() {
+                    entries.push((INHERIT, "Eredita dalla cartella"));
+                    on = b.inherits(i, p.attr());
+                }
+                if b.nodes[i].is_folder {
+                    entries.push((INHERIT_ALL, "Usa per tutto il contenuto della cartella..."));
+                }
+            }
+        }
+        if !entries.is_empty() {
+            self.track(&entries, &[], if on { INHERIT } else { 0 });
         }
     }
 
@@ -1062,7 +1230,8 @@ impl App {
             }
             let web = matches!(plan::kind(b.get(node, "Protocol")), Some(Kind::Web(_)) | None);
             // Prima di aprire una scheda vuota, controlla che l'indirizzo ci sia.
-            plan::host(b, node).map(|_| (b.get(node, "Name").to_owned(), web))
+            let ready = if plan::kind(b.get(node, "Protocol")) == Some(Kind::Wsl) { Ok(()) } else { plan::host(b, node).map(|_| ()) };
+            ready.map(|_| (b.get(node, "Name").to_owned(), web))
         };
         let (title, web) = match info {
             Ok(i) => i,
@@ -1225,7 +1394,7 @@ impl App {
             }
         }
         self.fit(n);
-        self.repaint.set(true);
+        self.repaint.set(REPAINT);
         let node = self.sessions.borrow()[n].node;
         if self.current.get() != Some(node) {
             self.select(node);
@@ -1292,6 +1461,7 @@ impl App {
                     self.redraw_tabs();
                 }
                 Change::Embedded => {
+                    self.repaint.set(REPAINT);
                     // SAFETY: semplice interrogazione.
                     let front = unsafe { GetForegroundWindow() } == self.main;
                     if front && self.active.get() == Some(n) && self.editor.borrow().is_none() {
@@ -1303,9 +1473,13 @@ impl App {
         for n in closed.into_iter().rev() {
             self.close_tab(n);
         }
-        if self.repaint.take() {
+        self.check_tick();
+        let left = self.repaint.get();
+        self.repaint.set(left.saturating_sub(1));
+        if left == REPAINT || left == 1 {
             // Un terminale di un altro processo, rimasto nascosto, ridisegna solo ciò che gli viene
-            // chiesto; lo si fa qui, quando il cambio di scheda è già sullo schermo.
+            // chiesto; lo si fa qui, quando il cambio di scheda è già sullo schermo. La
+            // seconda volta è per le console, che si ridimensionano con comodo.
             let pane = self.active.get().and_then(|a| self.sessions.borrow().get(a).map(|s| s.pane));
             if let Some(p) = pane {
                 // SAFETY: riquadro nostro.
@@ -1322,7 +1496,11 @@ impl App {
             let mut k = 0;
             while k < list.len() {
                 if list[k].0.finished() || list[k].1.elapsed() > Duration::from_secs(5) {
-                    done.push(list.remove(k).0);
+                    let mut s = list.remove(k).0;
+                    if !s.finished() {
+                        s.kill();
+                    }
+                    done.push(s);
                 } else {
                     k += 1;
                 }
@@ -1402,9 +1580,19 @@ impl App {
             if rdp {
                 all.push((CONNECT_MONITORS, "Connetti su tutti i monitor"));
             }
+            let (ssh, key) = match (self.book.borrow().as_ref(), self.current.get()) {
+                (Some(b), Some(i)) => (plan::is_ssh(b, i), plan::ssh_key(b, i).is_some()),
+                _ => (false, false),
+            };
+            if ssh {
+                all.push((TRANSFER, "Trasferisci file"));
+            }
             all.push((0, ""));
             all.extend(edit);
             all.extend([(0, ""), (COPY_HOST, "Copia host"), (COPY_USER, "Copia utente"), (COPY_PASSWORD, "Copia password")]);
+            if ssh && key {
+                all.push((COPY_AUTHORIZE, "Copia comando per autorizzare la chiave"));
+            }
             self.track(&all, &[], 0);
         } else {
             let mut all = edit.to_vec();
@@ -1416,7 +1604,7 @@ impl App {
 
     fn menu_state(&self) {
         let (file, (hidden, right)) = (self.settings.borrow().rdp_file, self.bar());
-        for (id, on) in [(RDP_FILE, file), (BAR_HIDE, hidden), (BAR_SIDE, right)] {
+        for (id, on) in [(RDP_FILE, file), (BAR_HIDE, hidden), (BAR_SIDE, right), (CHECK_ON, self.settings.borrow().check)] {
             // SAFETY: menu della nostra finestra.
             unsafe { CheckMenuItem(GetMenu(self.main), id as u32, if on { MF_CHECKED } else { MF_UNCHECKED }) };
         }
@@ -1611,6 +1799,47 @@ impl App {
             COPY_USER => self.copy("Username"),
             COPY_PASSWORD => self.copy("Password"),
             INHERIT => self.toggle_inherit(),
+            INHERIT_ALL => self.inherit_all(),
+            BROWSE_KEY => {
+                if let Some(c) = current {
+                    self.browse_key(c);
+                }
+            }
+            COPY_AUTHORIZE => self.copy_authorize(),
+            TRANSFER => {
+                self.end_edit(true);
+                let r = match (self.book.borrow().as_ref(), current) {
+                    (Some(b), Some(c)) if !b.nodes[c].is_folder => launch::winscp(b, c, &self.settings.borrow()),
+                    _ => Err("Scegli prima una connessione SSH".into()),
+                };
+                self.report(r);
+            }
+            CHECK_ON => {
+                {
+                    let mut s = self.settings.borrow_mut();
+                    s.check = !s.check;
+                }
+                self.next_check.set(Some(Instant::now()));
+                self.menu_state();
+                self.save_settings();
+                self.fill_tree();
+            }
+            CHECK_NOW => {
+                if self.settings.borrow().check {
+                    self.check_servers(None);
+                    self.status("Controllo dei server in corso");
+                } else {
+                    self.command(CHECK_ON);
+                }
+            }
+            PICK_WINSCP => {
+                let picked = rfd::FileDialog::new().add_filter("WinSCP", &["exe"]).pick_file();
+                if let Some(p) = picked {
+                    self.status(&format!("WinSCP: {}", p.display()));
+                    self.settings.borrow_mut().winscp = Some(p);
+                    self.save_settings();
+                }
+            }
             PICK_PUTTY => {
                 let picked = rfd::FileDialog::new().add_filter("PuTTY", &["exe"]).pick_file();
                 if let Some(p) = picked {
@@ -1675,6 +1904,7 @@ impl App {
         let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
         let command = match key {
             VK_F5 => RELOAD,
+            VK_F6 => CHECK_NOW,
             VK_F9 => BAR_HIDE,
             VK_F2 if m.hwnd != self.search => RENAME,
             VK_TAB if ctrl => NEXT_TAB,
@@ -2006,6 +2236,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
                 app.tick();
                 std::thread::sleep(Duration::from_millis(10));
+            }
+            for (s, _) in app.closing.borrow_mut().iter_mut() {
+                s.kill();
             }
             DestroyWindow(h);
         }

@@ -1,6 +1,6 @@
 [package]
 name = "rubrica"
-version = "0.2.1"
+version = "0.3.0"
 license = "GPL-2.0-or-later"
 repository = "https://github.com/msomma/rubrica"
 edition = "2021"
@@ -24,6 +24,7 @@ windows-sys = { version = "0.60", features = [
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_Graphics_Gdi",

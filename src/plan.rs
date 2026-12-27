@@ -7,6 +7,7 @@ pub enum Kind {
     Rdp,
     Putty(&'static str),
     Web(&'static str),
+    Wsl,
 }
 
 pub fn kind(protocol: &str) -> Option<Kind> {
@@ -18,6 +19,7 @@ pub fn kind(protocol: &str) -> Option<Kind> {
         "RAW" => Kind::Putty("-raw"),
         "HTTP" => Kind::Web("http"),
         "HTTPS" => Kind::Web("https"),
+        "WSL" => Kind::Wsl,
         _ => return None,
     })
 }
@@ -26,7 +28,7 @@ pub fn kind(protocol: &str) -> Option<Kind> {
 pub fn host(book: &Book, i: usize) -> Result<String, String> {
     let h = book.get(i, "Hostname").trim();
     if h.is_empty() {
-        return Err("La connessione non ha un nome host".into());
+        return Err("La connessione non ha un nome host. Se è la WSL di questo computer, imposta il protocollo WSL".into());
     }
     let bad = |c: char| c.is_whitespace() || c.is_control() || "\"'<>|&;^%/\\".contains(c);
     if h.starts_with('-') || h.contains(bad) {
@@ -82,6 +84,103 @@ pub fn putty_args(book: &Book, i: usize, pwfile: Option<&str>) -> Result<Vec<Str
     }
     a.push(host);
     Ok(a)
+}
+
+/// Argomenti di wsl.exe. L'host è il nome della distribuzione; vuoto indica quella predefinita.
+pub fn wsl_args(book: &Book, i: usize) -> Result<Vec<String>, String> {
+    let mut a: Vec<String> = Vec::new();
+    for (option, key) in [("-d", "Hostname"), ("-u", "Username")] {
+        let v = book.get(i, key).trim();
+        if v.is_empty() || (key == "Hostname" && v.eq_ignore_ascii_case("localhost")) {
+            continue;
+        }
+        if v.starts_with('-') || v.contains(|c: char| c.is_control() || "\"'<>|&;^%/\\".contains(c)) {
+            return Err("Distribuzione o utente WSL non validi".into());
+        }
+        a.extend([option.into(), v.into()]);
+    }
+    a.extend(["--cd".into(), "~".into()]);
+    Ok(a)
+}
+
+pub fn is_ssh(book: &Book, i: usize) -> bool {
+    kind(book.get(i, "Protocol")) == Some(Kind::Putty("-ssh"))
+}
+
+/// La chiave privata SSH: l'opzione `-i` dentro "Opzioni SSH", che anche mRemoteNG passa a PuTTY.
+pub fn ssh_key(book: &Book, i: usize) -> Option<String> {
+    let a = split_args(book.get(i, "SSHOptions"));
+    let n = a.iter().position(|x| x == "-i")?;
+    a.get(n + 1).cloned()
+}
+
+/// Le stesse opzioni SSH con un'altra chiave; vuota la toglie.
+pub fn with_ssh_key(options: &str, key: &str) -> String {
+    let mut a = split_args(options);
+    while let Some(n) = a.iter().position(|x| x == "-i") {
+        a.drain(n..(n + 2).min(a.len()));
+    }
+    if !key.is_empty() {
+        a.splice(0..0, ["-i".to_owned(), key.to_owned()]);
+    }
+    let quote = |s: String| if s.is_empty() || s.contains(char::is_whitespace) { format!("\"{s}\"") } else { s };
+    a.into_iter().map(quote).collect::<Vec<_>>().join(" ")
+}
+
+/// Comando da incollare nel server per accettare la chiave: aggiunge la parte pubblica del file
+/// .ppk ad `authorized_keys`, se non c'è già.
+pub fn authorize_command(ppk: &str) -> Result<String, String> {
+    let bad = || "Il file della chiave non è un .ppk valido".to_owned();
+    let mut lines = ppk.lines();
+    let kind = lines.next().and_then(|l| l.strip_prefix("PuTTY-User-Key-File-")).and_then(|l| l.split_once(": ")).ok_or_else(bad)?.1.trim();
+    let count: usize = lines.find_map(|l| l.strip_prefix("Public-Lines: ")).and_then(|n| n.trim().parse().ok()).ok_or_else(bad)?;
+    let public: String = lines.take(count).map(str::trim).collect();
+    let safe = |s: &str, extra: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
+    if !safe(kind, "-@.") || !safe(&public, "+/=") {
+        return Err(bad());
+    }
+    Ok(format!(
+        "umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && {{ grep -qF '{public}' ~/.ssh/authorized_keys || \
+         printf '\\n%s\\n' '{kind} {public} rubrica' >> ~/.ssh/authorized_keys; }} && echo Chiave autorizzata"
+    ))
+}
+
+/// Argomenti di WinSCP. `password` è il percorso da cui leggerla.
+pub fn winscp_args(book: &Book, i: usize, password: Option<&str>) -> Result<Vec<String>, String> {
+    if !is_ssh(book, i) {
+        return Err("Il trasferimento file funziona solo con le connessioni SSH".into());
+    }
+    let mut a = vec![format!("sftp://{}/", host_port(&host(book, i)?, book.port(i))), "/newinstance".into()];
+    let user = book.get(i, "Username").trim();
+    if !user.is_empty() {
+        a.push(format!("/username={user}"));
+    }
+    if let Some(k) = ssh_key(book, i) {
+        a.push(format!("/privatekey={k}"));
+    }
+    if let Some(p) = password {
+        a.extend([format!("/password={p}"), "/passwordsfromfiles".into()]);
+    }
+    Ok(a)
+}
+
+/// Dove provare a collegarsi per sapere se il server risponde. `None` se non ha senso: WSL,
+/// host mancante, o server raggiungibile solo attraverso un gateway.
+pub fn probe_target(book: &Book, i: usize) -> Option<(String, u16)> {
+    let default = match book.get(i, "Protocol") {
+        "RDP" if uses_gateway(book, i) => return None,
+        "RDP" => 3389,
+        "SSH1" | "SSH2" => 22,
+        "Telnet" => 23,
+        "Rlogin" => 513,
+        "HTTP" => 80,
+        "HTTPS" => 443,
+        _ => return None,
+    };
+    if book.nodes[i].is_folder {
+        return None;
+    }
+    Some((host(book, i).ok()?, book.port(i).unwrap_or(default)))
 }
 
 /// Divide sugli spazi rispettando le virgolette.

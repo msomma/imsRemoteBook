@@ -16,8 +16,8 @@ END
 
 // La versione deve coincidere con Cargo.toml: lo controlla tests/compat.rs.
 1 VERSIONINFO
-FILEVERSION 0,2,1,0
-PRODUCTVERSION 0,2,1,0
+FILEVERSION 0,3,0,0
+PRODUCTVERSION 0,3,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -26,12 +26,12 @@ BEGIN
     BLOCK "041004B0"
     BEGIN
       VALUE "FileDescription", "Rubrica - connessioni RDP e SSH"
-      VALUE "FileVersion", "0.2.1"
+      VALUE "FileVersion", "0.3.0"
       VALUE "InternalName", "rubrica"
       VALUE "LegalCopyright", "Licenza GPL-2.0-or-later"
       VALUE "OriginalFilename", "rubrica.exe"
       VALUE "ProductName", "Rubrica"
-      VALUE "ProductVersion", "0.2.1"
+      VALUE "ProductVersion", "0.3.0"
     END
   END
   BLOCK "VarFileInfo"

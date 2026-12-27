@@ -11,6 +11,10 @@ Avvia `rubrica.exe` e apri il file dal menu File: la volta dopo si riapre da sol
   insieme: per passare dall'una all'altra clicca la scheda, o la connessione nell'albero.
 - **Due monitor**: tasto destro su una connessione RDP, "Connetti su tutti i monitor". Apre il Desktop
   remoto di Windows a schermo intero, e il server vede ogni schermo separato.
+- **Trasferire file**: tasto destro su una connessione SSH, "Trasferisci file". Apre
+  [WinSCP](https://winscp.net) già collegato (va installato, o indicato dal menu Strumenti).
+- **Pallini**: verde pieno se il server risponde, anello rosso se no, grigio se non si sa ancora. Si
+  aggiornano ogni 5 minuti o con F6; si spengono dal menu Vista.
 - Tasto destro sulla scheda: riconnetti, schermo intero, chiudi. La × o la rotellina la chiudono.
 - **Configurazione**: clicca un valore per modificarlo; tasto destro per ereditarlo dalla cartella.
 - Nell'albero: trascina per spostare, F2 rinomina, Canc elimina, Ctrl+N nuova, Ctrl+D duplica.
@@ -33,12 +37,25 @@ Se un altro programma ha cambiato il file nel frattempo, viene chiesto prima di 
   `putty.exe` messo accanto a `rubrica.exe`, o scelto dal menu Strumenti.
 - **RDP**: il controllo Desktop remoto di Windows (`mstscax`). "Connetti in una finestra separata"
   usa invece `mstsc`.
+- **WSL**: il terminale Linux di questo computer. Nel nome host va il nome della distribuzione, o
+  niente per quella predefinita.
 - **HTTP/HTTPS**: il browser predefinito.
+
+## Chiavi SSH
+
+1. Crea una chiave con PuTTYgen e salvala come `.ppk`.
+2. Nella configurazione della connessione clicca "Chiave SSH" e scegli il file.
+3. Tasto destro sulla connessione, "Copia comando per autorizzare la chiave": incollalo una volta nel
+   terminale del server.
+
+Per usarla su molti server impostala sulla cartella, poi tasto destro sulla proprietà, "Usa per tutto
+il contenuto della cartella": vale per tutte le Opzioni SSH, dove la chiave è salvata come `-i`. La
+password resta nel file e serve se il server non accetta la chiave.
 
 ## Password
 
-Si decifrano solo al momento dell'uso e non passano mai sulla riga di comando. PuTTY le riceve da
-una pipe riservata al tuo utente; il controllo RDP direttamente in memoria. Con la finestra separata
+Si decifrano solo al momento dell'uso e non passano mai sulla riga di comando. PuTTY e WinSCP le
+ricevono da una pipe riservata al tuo utente; il controllo RDP direttamente in memoria. Con la finestra separata
 mstsc le legge da Gestione credenziali, da cui vengono poi tolte.
 
 ## Limiti
@@ -64,8 +81,9 @@ Il programma è `target/x86_64-pc-windows-gnu/release/rubrica.exe`. Prove: `carg
 
 ## Sicurezza
 
-- Nessuna telemetria e nessun aggiornamento automatico: il programma si collega solo ai server che
-  apri tu.
+- Nessuna telemetria e nessun aggiornamento automatico: il programma contatta solo i server del tuo
+  file. Per i pallini apre e chiude una connessione, senza inviare nulla: nei registri dei server può
+  comparire come tentativo a vuoto.
 - L'eseguibile non è ancora firmato, quindi Windows o l'antivirus possono segnalarlo. Le versioni
   pubblicate sono compilate da GitHub Actions a partire da questi sorgenti, con l'impronta SHA-256.
 - Un `confCons.xml` senza password propria usa una chiave pubblica: chiunque abbia il file può
@@ -75,4 +93,4 @@ Il programma è `target/x86_64-pc-windows-gnu/release/rubrica.exe`. Prove: `carg
 
 GPL-2.0-or-later, vedi `LICENSE`. Progetto indipendente: non è affiliato a mRemoteNG, a PuTTY o a
 Microsoft, né approvato da loro. Grazie a [mRemoteNG](https://github.com/mRemoteNG/mRemoteNG), da cui
-vengono il formato del file e l'idea dell'interfaccia.
+vengono il formato del file, l'idea dell'interfaccia e lo stile dell'icona.

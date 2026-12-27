@@ -13,6 +13,7 @@ use rubrica::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::ClientToScreen,
+    System::Diagnostics::ToolHelp::*,
     UI::{Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
 };
 
@@ -20,6 +21,8 @@ use crate::{launch, rdp::Rdp, settings::Settings, win::wide};
 
 pub enum Content {
     Putty { child: Child, hwnd: HWND, embeds: bool },
+    /// Una finestra di console (la WSL), ospitata da conhost.
+    Console { child: Child, hwnd: HWND, started: Instant },
     Rdp(Box<Rdp>),
     /// Sessione finita: resta il motivo, con il pulsante per riconnettersi.
     Ended(String),
@@ -61,6 +64,10 @@ pub fn start(book: &Book, i: usize, settings: &Settings, pane: HWND, main: HWND,
             let p = launch::putty(book, i, settings, Some(pane as isize))?;
             Ok((Content::Putty { child: p.child, hwnd: null_mut(), embeds: p.embeds }, p.note))
         }
+        Some(Kind::Wsl) => {
+            let child = launch::wsl(book, i)?;
+            Ok((Content::Console { child, hwnd: null_mut(), started: Instant::now() }, ""))
+        }
         _ => Err("Questo protocollo non si apre in una scheda".into()),
     }
 }
@@ -89,6 +96,71 @@ fn find_putty_window(pid: u32) -> HWND {
     // SAFETY: `s` vive per tutta la durata dell'enumerazione, che è sincrona.
     unsafe { EnumWindows(Some(each), &mut s as *mut _ as LPARAM) };
     s.1
+}
+
+/// Il processo `root` e tutti i suoi discendenti.
+fn family(root: u32) -> Vec<u32> {
+    let mut all = vec![root];
+    // SAFETY: struttura con la dimensione dichiarata; l'handle viene chiuso qui.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return all;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut list = Vec::new();
+        let mut more = Process32FirstW(snap, &mut e);
+        while more != 0 {
+            list.push((e.th32ProcessID, e.th32ParentProcessID));
+            more = Process32NextW(snap, &mut e);
+        }
+        CloseHandle(snap);
+        let mut n = 0;
+        while n < all.len() {
+            let parent = all[n];
+            for (pid, _) in list.iter().filter(|(_, p)| *p == parent) {
+                if !all.contains(pid) {
+                    all.push(*pid);
+                }
+            }
+            n += 1;
+        }
+    }
+    all
+}
+
+/// La finestra di console di `root`. Windows la attribuisce al programma che ci gira dentro,
+/// non a conhost: per questo si cerca fra tutti i discendenti.
+fn find_console(root: u32) -> HWND {
+    struct Search(Vec<u32>, HWND);
+    unsafe extern "system" fn each(h: HWND, p: LPARAM) -> i32 {
+        let s = &mut *(p as *mut Search);
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        // "ConsoleWindowClass" su Windows, "WineConsoleClass" sotto Wine.
+        let mut buf = [0u16; 32];
+        let n = GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32) as usize;
+        if IsWindowVisible(h) != 0 && s.0.contains(&pid) && String::from_utf16_lossy(&buf[..n]).contains("Console") {
+            s.1 = h;
+            return 0;
+        }
+        1
+    }
+    let mut s = Search(family(root), null_mut());
+    // SAFETY: `s` vive per tutta la durata dell'enumerazione, che è sincrona.
+    unsafe { EnumWindows(Some(each), &mut s as *mut _ as LPARAM) };
+    s.1
+}
+
+/// Porta una finestra di un altro programma dentro il riquadro.
+unsafe fn adopt(h: HWND, pane: HWND) {
+    strip_frame(h);
+    if GetParent(h) != pane {
+        SetParent(h, pane);
+    }
+    strip_frame(h);
+    SetWindowPos(h, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
 }
 
 /// Trasforma una finestra normale in un riquadro senza cornice. `true` se c'era da cambiare.
@@ -137,14 +209,14 @@ impl Session {
             return;
         }
         let inner = match &self.content {
-            Content::Putty { hwnd, .. } => *hwnd,
+            Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } => *hwnd,
             Content::Rdp(r) => r.hwnd,
             Content::Ended(_) => return,
         };
         if !inner.is_null() {
             // SAFETY: un handle non più valido fa solo fallire la chiamata.
             unsafe {
-                let (x, top, bottom) = if matches!(self.content, Content::Putty { .. }) { borders(inner) } else { (0, 0, 0) };
+                let (x, top, bottom) = if !matches!(self.content, Content::Rdp(_)) { borders(inner) } else { (0, 0, 0) };
                 SetWindowPos(inner, null_mut(), -x, -top, w + 2 * x, h + top + bottom, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }
             self.resized = Some(Instant::now());
@@ -153,7 +225,7 @@ impl Session {
 
     pub fn focus(&self) {
         let h = match &self.content {
-            Content::Putty { hwnd, .. } => *hwnd,
+            Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } => *hwnd,
             Content::Rdp(r) => r.hwnd,
             Content::Ended(_) => self.pane,
         };
@@ -192,16 +264,38 @@ impl Session {
                     if found.is_null() {
                         return Change::None;
                     }
-                    strip_frame(found);
-                    if !*embeds {
-                        SetParent(found, self.pane);
-                    }
-                    strip_frame(found);
-                    SetWindowPos(found, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                    adopt(found, self.pane);
                     *hwnd = found;
                 }
                 self.fit();
                 Change::Embedded
+            }
+            Content::Console { child, hwnd, started } => {
+                if let Ok(Some(_)) = child.try_wait() {
+                    if started.elapsed() > Duration::from_secs(3) {
+                        return Change::Closed;
+                    }
+                    let text = "La WSL si è chiusa subito: controlla che la distribuzione esista (wsl -l) e che l'utente sia giusto";
+                    self.content = Content::Ended(text.into());
+                    return Change::Failed;
+                }
+                let new = hwnd.is_null();
+                if new {
+                    *hwnd = find_console(child.id());
+                    if hwnd.is_null() {
+                        return Change::None;
+                    }
+                }
+                // SAFETY: un handle non più valido fa solo fallire le chiamate.
+                unsafe {
+                    if new {
+                        adopt(*hwnd, self.pane);
+                    } else if !strip_frame(*hwnd) {
+                        return Change::None;
+                    }
+                }
+                self.fit();
+                if new { Change::Embedded } else { Change::None }
             }
             Content::Rdp(rdp) => {
                 if let Some(reason) = rdp.events.events.disconnected.take() {
@@ -229,14 +323,29 @@ impl Session {
             Content::Putty { child, .. } => {
                 let _ = child.kill();
             }
+            // La chiusura della finestra avvisa anche i programmi che ci girano dentro.
+            // SAFETY: come sopra.
+            Content::Console { hwnd, .. } if !hwnd.is_null() => unsafe {
+                PostMessageW(*hwnd, WM_CLOSE, 0, 0);
+            },
+            Content::Console { child, .. } => {
+                let _ = child.kill();
+            }
             Content::Rdp(r) => r.disconnect(),
             Content::Ended(_) => {}
         }
     }
 
+    /// Per una sessione che non si è chiusa in tempo.
+    pub fn kill(&mut self) {
+        if let Content::Putty { child, .. } | Content::Console { child, .. } = &mut self.content {
+            let _ = child.kill();
+        }
+    }
+
     pub fn finished(&mut self) -> bool {
         match &mut self.content {
-            Content::Putty { child, .. } => !matches!(child.try_wait(), Ok(None)),
+            Content::Putty { child, .. } | Content::Console { child, .. } => !matches!(child.try_wait(), Ok(None)),
             Content::Rdp(r) => r.is_idle(),
             Content::Ended(_) => true,
         }

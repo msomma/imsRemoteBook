@@ -17,17 +17,18 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
 ## Struttura
 
 - `src/lib.rs`: nucleo senza Windows. `confcons` (lettura, scrittura, cifratura), `props` (tabella
-  delle proprietà mostrate), `plan` (argomenti per PuTTY e mstsc, file .rdp), `storage` (salvataggio
+  delle proprietà mostrate), `plan` (argomenti per PuTTY, mstsc,
+  WinSCP e WSL, chiavi SSH, file .rdp), `check` (quali server rispondono), `storage` (salvataggio
   atomico e copie `.bak`).
 - `src/main.rs`: programma Windows. `app` (finestra, albero, configurazione, schede), `session` (una
-  scheda), `rdp` e `com` (controllo ActiveX mstscax), `launch` (PuTTY e mstsc), `settings`, `win`
+  scheda), `rdp` e `com` (controllo ActiveX mstscax), `launch` (PuTTY, mstsc, WinSCP, WSL), `settings`, `win`
   (credenziali, pipe, appunti).
 
 ## Regole
 
 - **Segreti**: mai un `confCons.xml` vero nel repository, nei log, nelle prove o in una segnalazione.
   Le fixture sono finte e nascono da `tests/genera_fixture.py`.
-- Password mai sulla riga di comando: pipe riservata per PuTTY, memoria per l'RDP, Gestione
+- Password mai sulla riga di comando: pipe riservata per PuTTY e WinSCP, memoria per l'RDP, Gestione
   credenziali (poi ripulita) per mstsc.
 - Il file dell'utente non deve perdere nulla: attributi e nodi sconosciuti si conservano nell'ordine
   originale. Se tocchi `confcons`, prova anche `riscrittura_senza_perdite` e `file_reale`.
@@ -35,6 +36,8 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
   girare messaggi: la procedura della finestra rientra e va in panico. Attenzione alle condizioni di
   `while`, `if let` e `match`, che allungano la vita del prestito.
 - Il controllo RDP si distrugge solo a disconnessione avvenuta (elenco `closing`).
+- "Chiave SSH" (`props::SSH_KEY`) non è un attributo del file: è `-i` dentro `SSHOptions`, così il file
+  resta compatibile con mRemoteNG. Per l'ereditarietà usa `Prop::attr()`, non `key`.
 - GUI in Win32 puro: i toolkit che disegnano da sé finiscono sotto le finestre incorporate.
 - Non copiare codice da mRemoteNG; non aggiungere eseguibili di terzi al repository.
 - Non aggirare gli antivirus (packer, offuscamento, esclusioni): i falsi positivi si segnalano.
@@ -47,6 +50,7 @@ Un tag `vX.Y.Z` fa compilare e pubblicare la release da `.github/workflows/build
 ## Stato
 
 - Provato sotto Wine con un controllo RDP finto. L'RDP in scheda con il vero `mstscax` è da
-  confermare su Windows.
+  confermare su Windows. Lo stesso per la scheda WSL, provata con un `wsl.exe` finto. WinSCP e PuTTY
+  sono stati provati veri, contro un server SSH locale.
 - L'exe 0.2.0 non firmato è stato segnalato da un antivirus: nome del rilevamento da accertare.
 - Obiettivo: firma gratuita con SignPath Foundation (https://signpath.org/terms.html).
