@@ -1148,7 +1148,7 @@ impl App {
     fn inherit_all(&self) {
         let (Some(prop), Some(node)) = (self.selected_prop(), self.current.get()) else { return };
         let name = self.book.borrow().as_ref().map_or(String::new(), |b| b.get(node, "Name").to_owned());
-        let what = if prop.key == SSH_KEY { "Chiave SSH e Opzioni SSH" } else { prop.label };
+        let what = prop.inherited_label();
         let q = format!("Tutto il contenuto della cartella \"{name}\" userà il valore della cartella per: {what}.\n\nContinuare?");
         if message(self.main, &q, MB_ICONQUESTION | MB_YESNO) != IDYES {
             return;

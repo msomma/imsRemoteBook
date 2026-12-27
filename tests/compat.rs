@@ -263,3 +263,34 @@ fn rustdesk() {
     props::apply(&mut b, uno, protocol, "SSH2").unwrap();
     assert!(plan::is_ssh(&b, uno));
 }
+
+#[test]
+fn server_rustdesk() {
+    let prop = |label: &str| props::PROPS.iter().find(|p| p.label == label).unwrap();
+    let (protocol, server, key) = (prop("Protocollo"), prop("Server RustDesk"), prop("Chiave del server"));
+    let mut b = Book::parse(BASE, None).unwrap();
+    let (uno, due, folder) = (find(&b, "Server Uno"), find(&b, "Desktop Due"), find(&b, "Clienti"));
+    b.set(uno, "Hostname", "123456789");
+    props::apply(&mut b, uno, protocol, "RustDesk").unwrap();
+    assert_eq!(plan::rustdesk_args(&b, uno, false).unwrap()[1], "123456789");
+    // In qualunque ordine si scrivano.
+    props::apply(&mut b, uno, key, "Abc+/123=").unwrap();
+    props::apply(&mut b, uno, server, " https://rd.example.test/ ").unwrap();
+    assert_eq!(plan::rustdesk_args(&b, uno, false).unwrap()[1], "123456789@rd.example.test?key=Abc+/123=");
+    assert!(props::apply(&mut b, uno, server, "a b").is_err() && props::apply(&mut b, uno, key, "a&b").is_err());
+    // La seconda connessione lo riprende dalla prima; un server nell'ID ha la precedenza.
+    b.set(due, "Hostname", "987");
+    props::apply(&mut b, due, protocol, "RustDesk").unwrap();
+    assert_eq!(plan::rustdesk_args(&b, due, false).unwrap()[1], "987@rd.example.test?key=Abc+/123=");
+    b.set(due, "Hostname", "987@altro.test");
+    assert_eq!(plan::rustdesk_args(&b, due, false).unwrap()[1], "987@altro.test");
+    // Dalla cartella, se lì è impostato.
+    props::apply(&mut b, folder, server, "cartella.test").unwrap();
+    b.set(due, "Hostname", "987");
+    b.set(due, "UserField", "");
+    props::apply(&mut b, due, protocol, "RDP").unwrap();
+    props::apply(&mut b, due, protocol, "RustDesk").unwrap();
+    assert!(b.inherits(due, "UserField"));
+    let b = Book::parse(&b.to_xml(), None).unwrap();
+    assert_eq!(plan::rustdesk_args(&b, due, false).unwrap()[1], "987@cartella.test");
+}

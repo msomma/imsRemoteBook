@@ -43,6 +43,8 @@ Se un altro programma ha cambiato il file nel frattempo, viene chiesto prima di 
   tasto destro c'è anche "Trasferisci file". La password non viene passata, perché RustDesk la accetta
   solo sulla riga di comando: falla ricordare a RustDesk, o incollala con "Copia password". Nel file è
   un'applicazione esterna di nome `RustDesk`, che mRemoteNG conserva.
+  Con un server proprio (self hosted) compila "Server RustDesk" e "Chiave del server", una volta sola:
+  le connessioni RustDesk successive li riprendono dalla cartella o da una già configurata.
 - **HTTP/HTTPS**: il browser predefinito.
 
 ## Chiavi SSH

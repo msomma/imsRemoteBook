@@ -175,6 +175,43 @@ pub fn authorize_command(ppk: &str) -> Result<String, String> {
     ))
 }
 
+/// Server RustDesk proprio e la sua chiave pubblica. Stanno in `UserField`, il campo libero di
+/// mRemoteNG, come `server?key=chiave`.
+pub fn rustdesk_server(book: &Book, i: usize) -> (&str, &str) {
+    let v = book.get(i, "UserField").trim();
+    v.split_once("?key=").unwrap_or((v, ""))
+}
+
+pub fn set_rustdesk_server(book: &mut Book, i: usize, server: &str, key: &str) -> Result<(), String> {
+    let server = server.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+    let key = key.trim();
+    let only = |s: &str, extra: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
+    if server.starts_with('-') || !only(server, ".-_:") {
+        return Err("Il server RustDesk è un nome o un IP, per esempio rustdesk.esempio.it".into());
+    }
+    if !only(key, "+/=") {
+        return Err("La chiave del server RustDesk contiene caratteri non ammessi".into());
+    }
+    let value = if key.is_empty() { server.to_owned() } else { format!("{server}?key={key}") };
+    book.set(i, "UserField", &value);
+    Ok(())
+}
+
+/// Per una connessione appena passata a RustDesk: il server della cartella, o quello già usato
+/// da un'altra connessione, così si scrive una volta sola.
+pub fn suggest_rustdesk_server(book: &mut Book, i: usize) {
+    if book.nodes[i].is_folder || !book.get(i, "UserField").is_empty() {
+        return;
+    }
+    if book.nodes[i].parent.is_some_and(|p| !rustdesk_server(book, p).0.is_empty()) {
+        return book.set_inherit(i, "UserField", true);
+    }
+    let other = book.order().into_iter().find(|n| kind_of(book, *n) == Some(Kind::RustDesk) && !rustdesk_server(book, *n).0.is_empty());
+    if let Some(value) = other.map(|n| book.get(n, "UserField").to_owned()) {
+        book.set(i, "UserField", &value);
+    }
+}
+
 /// Argomenti di RustDesk. L'ID sta nel nome host; va bene anche un IP o `id@server?key=...`.
 /// La password non si passa: RustDesk la accetta solo sulla riga di comando, leggibile da altri.
 pub fn rustdesk_args(book: &Book, i: usize, files: bool) -> Result<[String; 2], String> {
@@ -186,6 +223,12 @@ pub fn rustdesk_args(book: &Book, i: usize, files: bool) -> Result<[String; 2], 
     if id.starts_with('-') || !id.chars().all(|c| c.is_ascii_alphanumeric() || "@.:-_/?=+".contains(c)) {
         return Err("L'ID di RustDesk contiene caratteri non ammessi".into());
     }
+    let (server, key) = rustdesk_server(book, i);
+    let id = match (id.contains('@') || server.is_empty(), key.is_empty()) {
+        (true, _) => id,
+        (_, true) => format!("{id}@{server}"),
+        _ => format!("{id}@{server}?key={key}"),
+    };
     Ok([if files { "--file-transfer" } else { "--connect" }.into(), id])
 }
 

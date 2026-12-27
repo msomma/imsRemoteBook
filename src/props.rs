@@ -2,7 +2,7 @@
 
 use crate::{
     confcons::Book,
-    plan::{kind_of, protocol, set_protocol, ssh_key, with_ssh_key, Kind, RUSTDESK},
+    plan::{kind_of, protocol, rustdesk_server, set_protocol, set_rustdesk_server, ssh_key, suggest_rustdesk_server, with_ssh_key, Kind, RUSTDESK},
 };
 
 pub enum Edit {
@@ -18,6 +18,7 @@ pub enum For {
     All,
     Rdp,
     Putty,
+    RustDesk,
 }
 
 pub struct Prop {
@@ -60,6 +61,10 @@ const GATEWAY: &[(&str, &str)] = &[("Never", "Mai"), ("Always", "Sempre"), ("Det
 /// Non è un attributo del file: è l'opzione `-i` dentro `SSHOptions`.
 pub const SSH_KEY: &str = "SSHKey";
 
+/// Le due parti di `UserField` nelle connessioni RustDesk.
+const RD_SERVER: &str = "RustDeskServer";
+const RD_KEY: &str = "RustDeskKey";
+
 pub static PROPS: &[Prop] = &[
     p("Schermo", "Name", "Nome", Text, All, "Il nome mostrato nell'albero delle connessioni."),
     p("Schermo", "Descr", "Descrizione", Text, All, "Una nota libera. Si può cercare."),
@@ -75,6 +80,8 @@ pub static PROPS: &[Prop] = &[
     p("Protocollo", "PuttySession", "Sessione PuTTY", Text, Putty, "La sessione salvata in PuTTY da cui prendere caratteri, colori e chiavi."),
     p("Protocollo", SSH_KEY, "Chiave SSH", Text, Putty, "File .ppk usato al posto della password. Clic per sceglierlo; impostato su una cartella può valere per tutto il contenuto (tasto destro)."),
     p("Protocollo", "SSHOptions", "Opzioni SSH", Text, Putty, "Argomenti aggiuntivi per PuTTY, per esempio -L 8080:localhost:80."),
+    p("Protocollo", RD_SERVER, "Server RustDesk", Text, RustDesk, "Il tuo server (self hosted), nome o IP. Vuoto: quello impostato in RustDesk."),
+    p("Protocollo", RD_KEY, "Chiave del server", Text, RustDesk, "La Key del server RustDesk. È una chiave pubblica, non una password."),
     p("Gateway", "RDGatewayUsageMethod", "Usa gateway", Choice(GATEWAY), Rdp, "Quando passare da un Gateway Desktop remoto."),
     p("Gateway", "RDGatewayHostname", "Host del gateway", Text, Rdp, "L'indirizzo del Gateway Desktop remoto."),
     p("Aspetto", "Resolution", "Risoluzione", Choice(RESOLUTIONS), Rdp, "Le dimensioni del desktop remoto."),
@@ -96,13 +103,28 @@ pub const YES_NO: &[(&str, &str)] = &[("true", "Sì"), ("false", "No")];
 impl Prop {
     /// L'attributo del file che contiene questa proprietà.
     pub fn attr(&self) -> &'static str {
-        if self.key == SSH_KEY { "SSHOptions" } else { self.key }
+        match self.key {
+            SSH_KEY => "SSHOptions",
+            RD_SERVER | RD_KEY => "UserField",
+            k => k,
+        }
+    }
+
+    /// Il nome di ciò che si eredita: alcune proprietà condividono lo stesso attributo.
+    pub fn inherited_label(&self) -> &'static str {
+        match self.key {
+            SSH_KEY | "SSHOptions" => "Chiave SSH e Opzioni SSH",
+            RD_SERVER | RD_KEY => "Server RustDesk e Chiave del server",
+            _ => self.label,
+        }
     }
 
     /// Il valore da modificare (non per le password).
     pub fn value(&self, book: &Book, i: usize) -> String {
         match self.key {
             SSH_KEY => ssh_key(book, i).unwrap_or_default(),
+            RD_SERVER => rustdesk_server(book, i).0.to_owned(),
+            RD_KEY => rustdesk_server(book, i).1.to_owned(),
             "Protocol" => protocol(book, i).to_owned(),
             k => book.get(i, k).to_owned(),
         }
@@ -114,6 +136,7 @@ impl Prop {
             _ if book.nodes[i].is_folder => true,
             Rdp => kind_of(book, i) == Some(Kind::Rdp),
             Putty => matches!(kind_of(book, i), Some(Kind::Putty(_))),
+            RustDesk => kind_of(book, i) == Some(Kind::RustDesk),
         }
     }
 
@@ -183,6 +206,11 @@ pub fn apply(book: &mut Book, i: usize, prop: &Prop, value: &str) -> Result<bool
         return Ok(true);
     }
     match prop.key {
+        RD_SERVER | RD_KEY => {
+            let (server, key) = rustdesk_server(book, i);
+            let (server, key) = if prop.key == RD_SERVER { (value.to_owned(), key.to_owned()) } else { (server.to_owned(), value.to_owned()) };
+            return set_rustdesk_server(book, i, &server, &key).map(|_| true);
+        }
         "Name" if value.is_empty() => return Err("Il nome non può essere vuoto".into()),
         "Port" if value.parse::<u16>().map_or(true, |p| p == 0) => return Err("La porta va da 1 a 65535".into()),
         "Protocol" => {
@@ -191,6 +219,9 @@ pub fn apply(book: &mut Book, i: usize, prop: &Prop, value: &str) -> Result<bool
                 book.set(i, "Port", new);
             }
             set_protocol(book, i, value);
+            if value == RUSTDESK {
+                suggest_rustdesk_server(book, i);
+            }
             return Ok(true);
         }
         _ => {}
