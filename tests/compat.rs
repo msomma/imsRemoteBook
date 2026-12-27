@@ -245,8 +245,8 @@ fn rustdesk() {
     // Nel file resta un protocollo che mRemoteNG conosce.
     let mut b = Book::parse(&b.to_xml(), None).unwrap();
     assert_eq!((b.get(uno, "Protocol"), b.get(uno, "ExtApp"), protocol.display(&b, uno).as_str()), ("IntApp", "RustDesk", "RustDesk"));
-    assert_eq!(plan::rustdesk_args(&b, uno, false).unwrap(), ["--connect", "123456789"]);
-    assert_eq!(plan::rustdesk_args(&b, uno, true).unwrap(), ["--file-transfer", "123456789"]);
+    assert_eq!(plan::rustdesk_args(&b, uno, false).unwrap(), ["--connect", "123456789@public"]);
+    assert_eq!(plan::rustdesk_args(&b, uno, true).unwrap(), ["--file-transfer", "123456789@public"]);
     assert_eq!(plan::probe_target(&b, uno), None);
     for bad in ["", "--password", "1 & calc", "1\"2"] {
         b.set(uno, "Hostname", bad);
@@ -272,18 +272,27 @@ fn server_rustdesk() {
     let (uno, due, folder) = (find(&b, "Server Uno"), find(&b, "Desktop Due"), find(&b, "Clienti"));
     b.set(uno, "Hostname", "123456789");
     props::apply(&mut b, uno, protocol, "RustDesk").unwrap();
-    assert_eq!(plan::rustdesk_args(&b, uno, false).unwrap()[1], "123456789");
+    assert_eq!(plan::rustdesk_args(&b, uno, false).unwrap()[1], "123456789@public");
     // In qualunque ordine si scrivano.
     props::apply(&mut b, uno, key, "Abc+/123=").unwrap();
     props::apply(&mut b, uno, server, " https://rd.example.test/ ").unwrap();
     assert_eq!(plan::rustdesk_args(&b, uno, false).unwrap()[1], "123456789@rd.example.test?key=Abc+/123=");
     assert!(props::apply(&mut b, uno, server, "a b").is_err() && props::apply(&mut b, uno, key, "a&b").is_err());
-    // La seconda connessione lo riprende dalla prima; un server nell'ID ha la precedenza.
+    // Alla seconda basta il server: la chiave è già nota, e se cambia vale per entrambe.
     b.set(due, "Hostname", "987");
     props::apply(&mut b, due, protocol, "RustDesk").unwrap();
-    assert_eq!(plan::rustdesk_args(&b, due, false).unwrap()[1], "987@rd.example.test?key=Abc+/123=");
-    b.set(due, "Hostname", "987@altro.test");
+    assert_eq!((server.display(&b, due).as_str(), plan::rustdesk_args(&b, due, false).unwrap()[1].as_str()), ("Pubblico", "987@public"));
+    props::apply(&mut b, due, server, "RD.example.test").unwrap();
+    assert_eq!(key.value(&b, due), "Abc+/123=");
+    props::apply(&mut b, due, key, "Nuova=").unwrap();
+    assert_eq!(plan::rustdesk_args(&b, uno, false).unwrap()[1], "123456789@RD.example.test?key=Nuova=");
+    // Un altro server non eredita la chiave del primo; un IP o un server nell'ID hanno la precedenza.
+    props::apply(&mut b, due, server, "altro.test").unwrap();
     assert_eq!(plan::rustdesk_args(&b, due, false).unwrap()[1], "987@altro.test");
+    for direct in ["987@terzo.test", "10.0.0.5", "pc.test:21118"] {
+        b.set(due, "Hostname", direct);
+        assert_eq!(plan::rustdesk_args(&b, due, false).unwrap()[1], direct);
+    }
     // Dalla cartella, se lì è impostato.
     props::apply(&mut b, folder, server, "cartella.test").unwrap();
     b.set(due, "Hostname", "987");
@@ -293,6 +302,9 @@ fn server_rustdesk() {
     assert!(b.inherits(due, "UserField"));
     let b = Book::parse(&b.to_xml(), None).unwrap();
     assert_eq!(plan::rustdesk_args(&b, due, false).unwrap()[1], "987@cartella.test");
+    let mut b = b;
+    props::apply(&mut b, due, server, "").unwrap();
+    assert_eq!(plan::rustdesk_args(&b, due, false).unwrap()[1], "987@public");
 }
 
 #[test]

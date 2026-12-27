@@ -197,22 +197,51 @@ pub fn set_rustdesk_server(book: &mut Book, i: usize, server: &str, key: &str) -
     Ok(())
 }
 
-/// Per una connessione appena passata a RustDesk: il server della cartella, o quello già usato
-/// da un'altra connessione, così si scrive una volta sola.
-pub fn suggest_rustdesk_server(book: &mut Book, i: usize) {
-    if book.nodes[i].is_folder || !book.get(i, "UserField").is_empty() {
-        return;
+/// La chiave già nota per un server, da qualunque connessione o cartella del file.
+fn known_key(book: &Book, server: &str) -> String {
+    let same = |n: &usize| rustdesk_server(book, *n).0.eq_ignore_ascii_case(server) && !rustdesk_server(book, *n).1.is_empty();
+    book.order().into_iter().find(same).map_or(String::new(), |n| rustdesk_server(book, n).1.to_owned())
+}
+
+/// Cambia il server: la sua chiave, se già nota, arriva da sola. Vuoto è il server pubblico.
+pub fn choose_rustdesk_server(book: &mut Book, i: usize, server: &str) -> Result<(), String> {
+    let server = server.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+    if ["", "public", "pubblico"].iter().any(|p| server.eq_ignore_ascii_case(p)) {
+        return set_rustdesk_server(book, i, "", "");
     }
-    if book.nodes[i].parent.is_some_and(|p| !rustdesk_server(book, p).0.is_empty()) {
-        return book.set_inherit(i, "UserField", true);
+    let mut key = known_key(book, server);
+    let (old, typed) = rustdesk_server(book, i);
+    if key.is_empty() && old.is_empty() {
+        // Chiave scritta prima del server.
+        key = typed.to_owned();
     }
-    let other = book.order().into_iter().find(|n| kind_of(book, *n) == Some(Kind::RustDesk) && !rustdesk_server(book, *n).0.is_empty());
-    if let Some(value) = other.map(|n| book.get(n, "UserField").to_owned()) {
-        book.set(i, "UserField", &value);
+    set_rustdesk_server(book, i, server, &key)
+}
+
+/// La chiave è del server, non della connessione: vale ovunque il file usi quel server.
+pub fn choose_rustdesk_key(book: &mut Book, i: usize, key: &str) -> Result<(), String> {
+    let server = rustdesk_server(book, i).0.to_owned();
+    if server.is_empty() {
+        return set_rustdesk_server(book, i, "", key);
+    }
+    for n in book.order() {
+        if !book.inherits(n, "UserField") && rustdesk_server(book, n).0.eq_ignore_ascii_case(&server) {
+            set_rustdesk_server(book, n, &server, key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Una connessione appena passata a RustDesk prende il server della cartella, se c'è.
+pub fn inherit_rustdesk_server(book: &mut Book, i: usize) {
+    let from_folder = book.nodes[i].parent.is_some_and(|p| !rustdesk_server(book, p).0.is_empty());
+    if from_folder && book.get(i, "UserField").is_empty() {
+        book.set_inherit(i, "UserField", true);
     }
 }
 
 /// Argomenti di RustDesk. L'ID sta nel nome host; va bene anche un IP o `id@server?key=...`.
+/// Senza server si chiede quello pubblico (`@public`), qualunque sia quello impostato in RustDesk.
 /// La password non si passa: RustDesk la accetta solo sulla riga di comando, leggibile da altri.
 pub fn rustdesk_args(book: &Book, i: usize, files: bool) -> Result<[String; 2], String> {
     // RustDesk mostra gli ID a gruppi: "123 456 789".
@@ -224,8 +253,11 @@ pub fn rustdesk_args(book: &Book, i: usize, files: bool) -> Result<[String; 2], 
         return Err("L'ID di RustDesk contiene caratteri non ammessi".into());
     }
     let (server, key) = rustdesk_server(book, i);
-    let id = match (id.contains('@') || server.is_empty(), key.is_empty()) {
-        (true, _) => id,
+    // Un IP o un nome con la porta è una connessione diretta: non passa da nessun server.
+    let direct = id.contains(['@', '.', ':']);
+    let id = match (server.is_empty(), key.is_empty()) {
+        _ if direct => id,
+        (true, _) => format!("{id}@public"),
         (_, true) => format!("{id}@{server}"),
         _ => format!("{id}@{server}?key={key}"),
     };

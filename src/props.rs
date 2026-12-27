@@ -2,7 +2,7 @@
 
 use crate::{
     confcons::Book,
-    plan::{check_choice, kind_of, protocol, rustdesk_server, set_protocol, set_rustdesk_server, ssh_key, suggest_rustdesk_server, with_ssh_key, Kind, CHECK, RUSTDESK},
+    plan::{check_choice, choose_rustdesk_key, choose_rustdesk_server, inherit_rustdesk_server, kind_of, protocol, rustdesk_server, set_protocol, ssh_key, with_ssh_key, Kind, CHECK, RUSTDESK},
 };
 
 pub enum Edit {
@@ -82,8 +82,8 @@ pub static PROPS: &[Prop] = &[
     p("Protocollo", "PuttySession", "Sessione PuTTY", Text, Putty, "La sessione salvata in PuTTY da cui prendere caratteri, colori e chiavi."),
     p("Protocollo", SSH_KEY, "Chiave SSH", Text, Putty, "File .ppk usato al posto della password. Clic per sceglierlo; impostato su una cartella può valere per tutto il contenuto (tasto destro)."),
     p("Protocollo", "SSHOptions", "Opzioni SSH", Text, Putty, "Argomenti aggiuntivi per PuTTY, per esempio -L 8080:localhost:80."),
-    p("Protocollo", RD_SERVER, "Server RustDesk", Text, RustDesk, "Il tuo server (self hosted), nome o IP. Vuoto: quello impostato in RustDesk."),
-    p("Protocollo", RD_KEY, "Chiave del server", Text, RustDesk, "La Key del server RustDesk. È una chiave pubblica, non una password."),
+    p("Protocollo", RD_SERVER, "Server RustDesk", Text, RustDesk, "Il tuo server (self hosted), nome o IP: la chiave, se già nota, arriva da sola. Vuoto: server pubblico."),
+    p("Protocollo", RD_KEY, "Chiave del server", Text, RustDesk, "La Key del server RustDesk. Si scrive una volta: vale per tutte le connessioni con lo stesso server."),
     p("Gateway", "RDGatewayUsageMethod", "Usa gateway", Choice(GATEWAY), Rdp, "Quando passare da un Gateway Desktop remoto."),
     p("Gateway", "RDGatewayHostname", "Host del gateway", Text, Rdp, "L'indirizzo del Gateway Desktop remoto."),
     p("Aspetto", "Resolution", "Risoluzione", Choice(RESOLUTIONS), Rdp, "Le dimensioni del desktop remoto."),
@@ -159,6 +159,7 @@ impl Prop {
     pub fn display(&self, book: &Book, i: usize) -> String {
         let v = self.value(book, i);
         match self.edit {
+            _ if self.key == RD_SERVER && v.is_empty() && !book.nodes[i].is_folder => "Pubblico".into(),
             Password if !v.is_empty() => "••••••••".into(),
             _ => self.choices().iter().find(|(k, _)| k.eq_ignore_ascii_case(&v)).map_or(v.clone(), |(_, l)| l.to_string()),
         }
@@ -215,9 +216,8 @@ pub fn apply(book: &mut Book, i: usize, prop: &Prop, value: &str) -> Result<bool
     }
     match prop.key {
         RD_SERVER | RD_KEY => {
-            let (server, key) = rustdesk_server(book, i);
-            let (server, key) = if prop.key == RD_SERVER { (value.to_owned(), key.to_owned()) } else { (server.to_owned(), value.to_owned()) };
-            return set_rustdesk_server(book, i, &server, &key).map(|_| true);
+            let choose = if prop.key == RD_SERVER { choose_rustdesk_server } else { choose_rustdesk_key };
+            return choose(book, i, value).map(|_| true);
         }
         "Name" if value.is_empty() => return Err("Il nome non può essere vuoto".into()),
         "Port" if value.parse::<u16>().map_or(true, |p| p == 0) => return Err("La porta va da 1 a 65535".into()),
@@ -228,7 +228,7 @@ pub fn apply(book: &mut Book, i: usize, prop: &Prop, value: &str) -> Result<bool
             }
             set_protocol(book, i, value);
             if value == RUSTDESK {
-                suggest_rustdesk_server(book, i);
+                inherit_rustdesk_server(book, i);
             }
             return Ok(true);
         }

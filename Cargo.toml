@@ -1,6 +1,6 @@
 [package]
 name = "rubrica"
-version = "0.4.2"
+version = "0.4.3"
 license = "GPL-2.0-or-later"
 repository = "https://github.com/msomma/rubrica"
 edition = "2021"

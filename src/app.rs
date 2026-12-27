@@ -294,7 +294,7 @@ pub fn run() {
 
 fn menu() -> HMENU {
     let bar: [(&str, &[(u16, &str)]); 6] = [
-        ("&File", &[(OPEN, "&Apri...\tCtrl+O"), (SAVE, "&Salva\tCtrl+S"), (RELOAD, "&Ricarica\tF5"), (0, ""), (EXIT, "&Esci")]),
+        ("&File", &[(OPEN, "&Apri...\tCtrl+O"), (SAVE, "&Salva\tCtrl+S"), (RELOAD, "&Ricarica\tCtrl+R"), (0, ""), (EXIT, "&Esci")]),
         ("&Modifica", &[
             (NEW, "&Nuova connessione\tCtrl+N"), (NEW_FOLDER, "Nuova &cartella"), (DUPLICATE, "&Duplica\tCtrl+D"),
             (RENAME, "&Rinomina\tF2"), (DELETE, "&Elimina\tCanc"), (0, ""), (SORT, "&Ordina per nome"),
@@ -308,7 +308,7 @@ fn menu() -> HMENU {
             (CLOSE_OTHERS, "Chiudi le &altre schede"),
         ]),
         ("S&trumenti", &[
-            (CHECK_NOW, "Controlla &adesso quali server rispondono\tF6"), (0, ""),
+            (CHECK_NOW, "Controlla &adesso quali server rispondono\tF5"), (0, ""),
             (PICK_PUTTY, "Scegli &PuTTY..."), (PICK_WINSCP, "Scegli &WinSCP..."), (PICK_RUSTDESK, "Scegli &RustDesk..."), (RDP_FILE, "Finestra separata: usa le &opzioni della connessione (.rdp)")]),
         ("&Aiuto", &[(ABOUT, "&Informazioni")]),
     ];
@@ -319,7 +319,7 @@ fn menu() -> HMENU {
             let p = popup(entries);
             if entries[0].0 == CHECK_NOW {
                 let mut list: Vec<(u16, &str)> = CHECK_TIMES.iter().map(|(id, _, text)| (*id, *text)).collect();
-                list.extend([(0, ""), (CHECK_MANUAL, "&Manuale: solo con F6 o tasto destro"), (CHECK_OFF, "&Disattivato")]);
+                list.extend([(0, ""), (CHECK_MANUAL, "&Manuale: solo con F5 o tasto destro"), (CHECK_OFF, "&Disattivato")]);
                 InsertMenuW(p, 0, MF_BYPOSITION | MF_POPUP, popup(&list) as usize, wide("&Controllo di raggiungibilità").as_ptr());
             }
             AppendMenuW(m, MF_POPUP, p as usize, wide(title).as_ptr());
@@ -1985,14 +1985,14 @@ impl App {
         // SAFETY: semplice lettura dello stato dei tasti.
         let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
         let command = match key {
-            VK_F5 => RELOAD,
-            VK_F6 => CHECK_NOW,
+            VK_F5 => CHECK_NOW,
             VK_F9 => BAR_HIDE,
             VK_F2 if m.hwnd != self.search => RENAME,
             VK_TAB if ctrl => NEXT_TAB,
             k if ctrl => match k as u8 {
                 b'O' => OPEN,
                 b'S' => SAVE,
+                b'R' => RELOAD,
                 b'N' => NEW,
                 b'D' => DUPLICATE,
                 b'W' => CLOSE_TAB,
