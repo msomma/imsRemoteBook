@@ -420,12 +420,35 @@ impl Book {
         true
     }
 
+    /// Sposta un nodo subito prima o subito dopo un altro, anche di un'altra cartella.
+    pub fn move_beside(&mut self, i: usize, target: usize, before: bool) -> bool {
+        if i == target || !self.move_to(i, self.nodes[target].parent, Some(target)) {
+            return false;
+        }
+        if before {
+            self.shift(i, true);
+        }
+        true
+    }
+
+    /// Scambia un nodo con quello sopra o sotto, nella stessa cartella; `false` se è già in cima o in fondo.
+    pub fn shift(&mut self, i: usize, up: bool) -> bool {
+        let list = self.siblings_mut(self.nodes[i].parent);
+        let Some(at) = list.iter().position(|x| *x == i) else { return false };
+        let to = if up { at.checked_sub(1) } else { Some(at + 1).filter(|t| *t < list.len()) };
+        to.map(|t| list.swap(at, t)).is_some()
+    }
+
     /// Ordina per nome, cartelle prima, anche nelle sottocartelle.
-    pub fn sort(&mut self, parent: Option<usize>) {
+    pub fn sort(&mut self, parent: Option<usize>, descending: bool) {
         let mut list = self.siblings(parent).clone();
-        list.sort_by_cached_key(|i| (!self.nodes[*i].is_folder, self.get(*i, "Name").to_lowercase()));
+        list.sort_by_cached_key(|i| self.get(*i, "Name").to_lowercase());
+        if descending {
+            list.reverse();
+        }
+        list.sort_by_key(|i| !self.nodes[*i].is_folder);
         for &i in &list {
-            self.sort(Some(i)); // sulle connessioni non fa nulla
+            self.sort(Some(i), descending); // sulle connessioni non fa nulla
         }
         *self.siblings_mut(parent) = list;
     }

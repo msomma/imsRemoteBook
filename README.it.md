@@ -22,7 +22,10 @@ Avvia `imsRemoteBook.exe` e apri il file dal menu File: la volta dopo si riapre 
   conosce e, se salvi il file da lì, si perde.
 - Tasto destro sulla scheda: riconnetti, schermo intero, chiudi. La × o la rotellina la chiudono.
 - **Configurazione**: clicca un valore per modificarlo; tasto destro per ereditarlo dalla cartella.
-- Nell'albero: trascina per spostare, F2 rinomina, Canc elimina, Ctrl+N nuova, Ctrl+D duplica.
+- **Ordine**: trascina una voce fra altre due (una linea mostra dove finisce) o al centro di una
+  cartella per metterla dentro; Ctrl+Su e Ctrl+Giù la spostano di un posto. Tasto destro > "Ordina per
+  nome", A-Z o Z-A, vale per quella cartella; il pulsante "Ordina" per tutto l'albero, alternando i versi.
+- Nell'albero: F2 rinomina, Canc elimina, Ctrl+N nuova, Ctrl+D duplica.
 - **Barra laterale**: trascina i divisori per larghezza e altezza; la freccia in alto (o F9) la
   nasconde e la riapre; dal menu Vista si sposta a destra. La disposizione viene ricordata.
 - **Ctrl+S salva.** Le modifiche valgono subito, ma il file cambia solo quando salvi.
@@ -52,6 +55,8 @@ Se un altro programma ha cambiato il file nel frattempo, viene chiesto prima di 
   una volta sola e vale per tutte le connessioni con quel server. Senza server si usa quello pubblico.
   Per avere più sessioni in schede separate, in RustDesk togli la spunta a Impostazioni > Generale >
   "Apri connessione in una nuova scheda". RustDesk non deve essere aperto come amministratore.
+  Il suo pulsante di schermo intero funziona: uscendone la sessione torna nella scheda. Si può anche
+  riportarla con tasto destro sulla scheda > "Riporta RustDesk nella scheda".
 - **HTTP/HTTPS**: il browser predefinito.
 
 ## Chiavi SSH

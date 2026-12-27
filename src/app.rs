@@ -64,6 +64,11 @@ const DUPLICATE: u16 = 22;
 const RENAME: u16 = 23;
 const DELETE: u16 = 24;
 const SORT: u16 = 25;
+const SORT_DOWN: u16 = 28;
+/// Il pulsante: tutto l'albero, alternando i due versi.
+const SORT_ALL: u16 = 29;
+const MOVE_UP: u16 = 34;
+const MOVE_DOWN: u16 = 35;
 const EXPAND: u16 = 26;
 const COLLAPSE: u16 = 27;
 const COPY_HOST: u16 = 30;
@@ -106,6 +111,14 @@ enum Drag {
     /// Divisorio fra albero e configurazione.
     Row,
     Node(usize),
+}
+
+/// Posizione di una voce trascinata rispetto a quella sotto il puntatore.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Before,
+    Inside,
+    After,
 }
 
 enum Row {
@@ -156,6 +169,8 @@ struct App {
     closing: RefCell<Vec<(Session, Instant)>>,
     active: Cell<Option<usize>>,
     drag: Cell<Drag>,
+    /// L'ultimo "Ordina" è stato dalla A alla Z: il prossimo sarà al contrario.
+    sorted: Cell<bool>,
     /// Una sessione sta lavorando e può far girare messaggi: rimanda tutto ciò che tocca i dati.
     busy: Cell<bool>,
     relayout: Cell<bool>,
@@ -299,7 +314,8 @@ fn menu() -> HMENU {
         ("&File", &[(OPEN, "&Apri...\tCtrl+O"), (SAVE, "&Salva\tCtrl+S"), (RELOAD, "&Ricarica\tCtrl+R"), (0, ""), (EXIT, "&Esci")]),
         ("&Modifica", &[
             (NEW, "&Nuova connessione\tCtrl+N"), (NEW_FOLDER, "Nuova &cartella"), (DUPLICATE, "&Duplica\tCtrl+D"),
-            (RENAME, "&Rinomina\tF2"), (DELETE, "&Elimina\tCanc"), (0, ""), (SORT, "&Ordina per nome"),
+            (RENAME, "&Rinomina\tF2"), (DELETE, "&Elimina\tCanc"), (0, ""), (SORT, "&Ordina per nome, A-Z"), (SORT_DOWN, "Ordina per nome, &Z-A"),
+            (MOVE_UP, "Sposta &su\tCtrl+Su"), (MOVE_DOWN, "Sposta &giù\tCtrl+Giù"),
             (0, ""), (COPY_HOST, "Copia &host"), (COPY_USER, "Copia &utente"), (COPY_PASSWORD, "Copia &password"),
         ]),
         ("&Vista", &[(BAR_HIDE, "&Nascondi la barra laterale\tF9"), (BAR_SIDE, "Barra laterale a &destra")]),
@@ -400,7 +416,7 @@ impl App {
             captions: ["Connessioni", "Configurazione"].map(|t| child(main, "STATIC", t, WS_VISIBLE | SS_CENTERIMAGE, 0, 0)),
             buttons: vec![
                 button(NEW, "Nuova"), button(NEW_FOLDER, "Cartella"), button(EXPAND, "Espandi"),
-                button(COLLAPSE, "Comprimi"), button(SORT, "Ordina"),
+                button(COLLAPSE, "Comprimi"), button(SORT_ALL, "Ordina"),
             ],
             dpi: Cell::new(96),
             font: Cell::new(null_mut()),
@@ -421,6 +437,7 @@ impl App {
             closing: RefCell::default(),
             active: Cell::default(),
             drag: Cell::new(Drag::None),
+            sorted: Cell::new(false),
             busy: Cell::default(),
             relayout: Cell::default(),
             repaint: Cell::default(),
@@ -953,8 +970,42 @@ impl App {
         }
     }
 
+    /// Dove finirebbe una voce lasciata qui: vicino ai bordi di un'altra si va prima o dopo, al
+    /// centro di una cartella ci si entra.
+    fn drop_place(&self) -> Option<(HTREEITEM, isize, Place)> {
+        let (item, target) = self.hit(cursor())?;
+        let folder = target != ROOT && self.book.borrow().as_ref().is_some_and(|b| b.nodes[target as usize].is_folder);
+        // SAFETY: il messaggio vuole la voce all'inizio del rettangolo che riempie.
+        let part = unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            *(&mut r as *mut RECT as *mut HTREEITEM) = item;
+            send(self.tree, TVM_GETITEMRECT, 0, &mut r as *mut _ as isize);
+            let mut p = cursor();
+            ScreenToClient(self.tree, &mut p);
+            (p.y - r.top) * 100 / (r.bottom - r.top).max(1)
+        };
+        let open = send(self.tree, TVM_GETITEMSTATE, item as usize, TVIS_EXPANDED as isize) as u32 & TVIS_EXPANDED != 0;
+        let place = match part {
+            _ if target == ROOT => Place::Inside,
+            ..25 if folder => Place::Before,
+            // Sotto una cartella aperta c'è il suo contenuto: "dopo" non si capirebbe.
+            76.. if folder && !open => Place::After,
+            _ if folder => Place::Inside,
+            ..50 => Place::Before,
+            _ => Place::After,
+        };
+        Some((item, target, place))
+    }
+
+    fn show_drop(&self, place: Option<(HTREEITEM, Place)>) {
+        let inside = place.filter(|p| p.1 == Place::Inside).map_or(0, |p| p.0);
+        let beside = place.filter(|p| p.1 != Place::Inside);
+        send(self.tree, TVM_SELECTITEM, TVGN_DROPHILITE as usize, inside);
+        send(self.tree, TVM_SETINSERTMARK, beside.is_some_and(|p| p.1 == Place::After) as usize, beside.map_or(0, |p| p.0));
+    }
+
     fn drop_node(&self, node: usize) {
-        let Some((_, target)) = self.hit(cursor()) else { return };
+        let Some((_, target, place)) = self.drop_place() else { return };
         let moved = {
             let mut book = self.book.borrow_mut();
             let Some(b) = book.as_mut() else { return };
@@ -962,11 +1013,11 @@ impl App {
                 b.move_to(node, None, None)
             } else {
                 let t = target as usize;
-                if b.nodes[t].is_folder {
+                if place == Place::Inside {
                     b.nodes[t].expanded |= t != node;
                     b.move_to(node, Some(t), None)
                 } else {
-                    b.move_to(node, b.nodes[t].parent, Some(t))
+                    b.move_beside(node, t, place == Place::Before)
                 }
             }
         };
@@ -1646,6 +1697,7 @@ impl App {
         let connection = matches!((self.book.borrow().as_ref(), self.current.get()), (Some(b), Some(i)) if !b.nodes[i].is_folder);
         let rdp = self.current.get().is_some_and(|i| self.is_rdp(i));
         let edit = [(NEW, "Nuova connessione"), (NEW_FOLDER, "Nuova cartella"), (DUPLICATE, "Duplica"), (RENAME, "Rinomina"), (DELETE, "Elimina")];
+        let order = [(0, ""), (SORT, "Ordina per nome, A-Z"), (SORT_DOWN, "Ordina per nome, Z-A"), (MOVE_UP, "Sposta su\tCtrl+Su"), (MOVE_DOWN, "Sposta giù\tCtrl+Giù")];
         if connection {
             let mut all = vec![(CONNECT, "Connetti"), (CONNECT_NEW, "Connetti in un'altra scheda"), (CONNECT_WINDOW, "Connetti in una finestra separata")];
             if rdp {
@@ -1660,6 +1712,7 @@ impl App {
             }
             all.push((0, ""));
             all.extend(edit);
+            all.extend(order);
             all.extend([(0, ""), (COPY_HOST, "Copia host"), (COPY_USER, "Copia utente"), (COPY_PASSWORD, "Copia password")]);
             if ssh && key {
                 all.push((COPY_AUTHORIZE, "Copia comando per autorizzare la chiave"));
@@ -1667,8 +1720,8 @@ impl App {
             self.track(&all, &[], 0, check);
         } else {
             let mut all = edit.to_vec();
-            all.extend([(0, ""), (SORT, "Ordina per nome")]);
-            let off: &[u16] = if self.current.get().is_none() { &[DUPLICATE, RENAME, DELETE] } else { &[] };
+            all.extend(order);
+            let off: &[u16] = if self.current.get().is_none() { &[DUPLICATE, RENAME, DELETE, MOVE_UP, MOVE_DOWN] } else { &[] };
             self.track(&all, off, 0, check);
         }
     }
@@ -1831,6 +1884,11 @@ impl App {
                 if let Some(Content::Rdp(r)) = active.and_then(|a| sessions.get(a)).map(|s| &s.content) {
                     r.full_screen();
                 }
+                if let Some(s) = active.and_then(|a| sessions.get(a)) {
+                    if let Content::RustDesk(r) = &s.content {
+                        r.bring_back(s.pane);
+                    }
+                }
             }
             CLOSE_TAB => {
                 if let Some(a) = active {
@@ -1860,13 +1918,35 @@ impl App {
             }
             RENAME => self.rename(),
             DELETE => self.delete(),
-            SORT => {
+            SORT | SORT_DOWN | SORT_ALL => {
                 self.end_edit(true);
-                if let Some(b) = self.book.borrow_mut().as_mut() {
-                    b.sort(current.filter(|c| b.nodes[*c].is_folder));
+                let descending = id == SORT_DOWN || (id == SORT_ALL && self.sorted.get());
+                if id == SORT_ALL {
+                    self.sorted.set(!descending);
+                }
+                {
+                    let mut book = self.book.borrow_mut();
+                    let Some(b) = book.as_mut() else { return };
+                    // Su una connessione si ordina la cartella che la contiene.
+                    let folder = current.filter(|_| id != SORT_ALL).and_then(|c| if b.nodes[c].is_folder { Some(c) } else { b.nodes[c].parent });
+                    b.sort(folder, descending);
                 }
                 self.set_dirty(true);
                 self.fill_tree();
+            }
+            MOVE_UP | MOVE_DOWN => {
+                self.end_edit(true);
+                if self.is_filtered() {
+                    return self.status("Per spostare le voci svuota prima la ricerca");
+                }
+                let moved = match (self.book.borrow_mut().as_mut(), current) {
+                    (Some(b), Some(c)) => b.shift(c, id == MOVE_UP),
+                    _ => false,
+                };
+                if moved {
+                    self.set_dirty(true);
+                    self.fill_tree();
+                }
             }
             EXPAND => self.set_all_expanded(true),
             COLLAPSE => self.set_all_expanded(false),
@@ -1997,6 +2077,8 @@ impl App {
             VK_F9 => BAR_HIDE,
             VK_F2 if m.hwnd != self.search => RENAME,
             VK_TAB if ctrl => NEXT_TAB,
+            VK_UP if ctrl && m.hwnd == self.tree => MOVE_UP,
+            VK_DOWN if ctrl && m.hwnd == self.tree => MOVE_DOWN,
             k if ctrl => match k as u8 {
                 b'O' => OPEN,
                 b'S' => SAVE,
@@ -2180,9 +2262,13 @@ impl App {
                 NM_RCLICK => {
                     if let Some((n, _)) = self.tab_at(cursor()) {
                         self.show_tab(n, false);
-                        let rdp = matches!(self.sessions.borrow()[n].content, Content::Rdp(_));
-                        let entries = [(RECONNECT, "Riconnetti"), (CONNECT_NEW, "Apri un'altra scheda uguale"), (FULLSCREEN, "Schermo intero"), (0, ""), (CLOSE_TAB, "Chiudi"), (CLOSE_OTHERS, "Chiudi le altre")];
-                        self.track(&entries, if rdp { &[] } else { &[FULLSCREEN] }, 0, None);
+                        let (full, on) = match &self.sessions.borrow()[n].content {
+                            Content::Rdp(_) => ("Schermo intero", true),
+                            Content::RustDesk(r) => ("Riporta RustDesk nella scheda", r.is_full()),
+                            _ => ("Schermo intero", false),
+                        };
+                        let entries = [(RECONNECT, "Riconnetti"), (CONNECT_NEW, "Apri un'altra scheda uguale"), (FULLSCREEN, full), (0, ""), (CLOSE_TAB, "Chiudi"), (CLOSE_OTHERS, "Chiudi le altre")];
+                        self.track(&entries, if on { &[] } else { &[FULLSCREEN] }, 0, None);
                     }
                 }
                 _ => {}
@@ -2265,16 +2351,16 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     app.layout();
                 }
                 Drag::Node(_) => {
-                    let item = app.hit(cursor()).map_or(0, |x| x.0);
-                    send(app.tree, TVM_SELECTITEM, TVGN_DROPHILITE as usize, item);
-                    SetCursor(LoadCursorW(null_mut(), if item != 0 { IDC_HAND } else { IDC_NO }));
+                    let place = app.drop_place().map(|(item, _, place)| (item, place));
+                    app.show_drop(place);
+                    SetCursor(LoadCursorW(null_mut(), if place.is_some() { IDC_HAND } else { IDC_NO }));
                 }
             }
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
             let d = app.drag.replace(Drag::None);
             if let Drag::Node(n) = d {
-                send(app.tree, TVM_SELECTITEM, TVGN_DROPHILITE as usize, 0);
+                app.show_drop(None);
                 if m == WM_LBUTTONUP {
                     app.drop_node(n);
                 }
@@ -2296,7 +2382,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 app.last_focus.set(GetFocus());
             } else {
                 let last = app.last_focus.get();
-                if !last.is_null() && IsWindow(last) != 0 && IsWindowVisible(last) != 0 {
+                // Una finestra ospitata può essere uscita a schermo intero: il focus non va riportato lì.
+                if !last.is_null() && IsChild(app.main, last) != 0 && IsWindowVisible(last) != 0 {
                     SetFocus(last);
                 } else if let Some(a) = app.active.get() {
                     app.focus_session(a);
@@ -2367,6 +2454,13 @@ unsafe extern "system" fn paneproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 PostMessageW(h, WM_CLICKED, 0, 0);
             }
         }
+        WM_LBUTTONDOWN => {
+            if let Ok(list) = app.sessions.try_borrow() {
+                if let Some(Content::RustDesk(r)) = list.iter().find(|s| s.pane == h).map(|s| &s.content) {
+                    r.show_full();
+                }
+            }
+        }
         WM_COMMAND if w as u16 == RECONNECT => {
             let n = app.sessions.borrow().iter().position(|s| s.pane == h);
             // Rimandato: il pulsante che ha inviato questo messaggio sta per essere distrutto.
@@ -2380,7 +2474,7 @@ unsafe extern "system" fn paneproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             let text = app.sessions.try_borrow().ok().and_then(|l| {
                 l.iter().find(|s| s.pane == h).and_then(|s| match &s.content {
                     Content::Ended(t) => Some(format!("{}\n\n{t}", s.title)),
-                    Content::RustDesk(r) if r.waiting() => Some(format!("{}\n\nAttendo RustDesk...", s.title)),
+                    Content::RustDesk(r) => r.note().map(|t| format!("{}\n\n{t}", s.title)),
                     _ => None,
                 })
             });

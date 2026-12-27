@@ -102,12 +102,35 @@ fn modifiche() {
     let copy = b.duplicate(arc);
     let new = b.add(None, false);
     b.remove(due);
-    b.sort(None);
+    b.sort(None, false);
     let r = Book::parse(&b.to_xml(), None).unwrap();
     assert_eq!(names(&r, ""), ["Clienti", "Archivio", "A & \"B\" <c>", "Cattivo", "Portale", "Archivio - copia", "A & \"B\" <c>", "Cattivo", "Portale", "Nuova connessione"]);
     assert_eq!(r.password(find(&r, "A & \"B\" <c>")).unwrap(), "nuova è");
     assert_eq!(b.get(new, "PuttySession"), "Default Settings");
     assert_ne!(b.get(copy, "Id"), b.get(arc, "Id"));
+}
+
+#[test]
+fn ordine() {
+    let mut b = Book::parse(BASE, None).unwrap();
+    let (cli, uno, due, arc) = (find(&b, "Clienti"), find(&b, "Server Uno"), find(&b, "Desktop Due"), find(&b, "Archivio"));
+    let order = |b: &Book| b.siblings(Some(cli)).clone();
+    assert_eq!(order(&b), [uno, due, arc]);
+    // Su e giù, fermandosi ai bordi.
+    assert!(!b.shift(uno, true) && b.shift(uno, false) && order(&b) == [due, uno, arc]);
+    assert!(!b.shift(arc, false) && b.shift(arc, true) && order(&b) == [due, arc, uno]);
+    // Trascinati fra due voci, anche venendo da un'altra cartella.
+    assert!(b.move_beside(uno, due, true) && order(&b) == [uno, due, arc]);
+    assert!(b.move_beside(uno, due, false) && order(&b) == [due, uno, arc]);
+    let portale = find(&b, "Portale");
+    assert!(b.move_beside(portale, due, true) && order(&b) == [portale, due, uno, arc]);
+    assert!(!b.move_beside(cli, portale, true) && !b.move_beside(due, due, true));
+    // Per nome nei due versi, con le cartelle sempre prima.
+    b.sort(Some(cli), true);
+    assert_eq!(order(&b), [arc, uno, portale, due]);
+    b.sort(Some(cli), false);
+    assert_eq!(order(&b), [arc, due, portale, uno]);
+    assert_eq!(names(&Book::parse(&b.to_xml(), None).unwrap(), ""), ["Clienti", "Archivio", "Cattivo", "Desktop Due", "Portale", "Server Uno"]);
 }
 
 #[test]

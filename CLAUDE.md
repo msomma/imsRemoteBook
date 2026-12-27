@@ -43,6 +43,10 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
 - RustDesk nel file è `Protocol="IntApp"` con `ExtApp="RustDesk"`: mRemoteNG trasforma in RDP i protocolli
   che non conosce. Usa `plan::protocol`/`kind_of`, mai l'attributo `Protocol` da solo. È AGPL-3.0: si
   avvia e se ne ospita la finestra (`rustdesk.rs`), non si incorpora codice. Server e chiave propri stanno in `UserField` (`server?key=...`).
+- Schermo intero di RustDesk: cambia prima la cornice e poi le misure, sulla finestra interna. Non la si
+  riadatta finché non è ferma fra due controlli (`seen`), altrimenti si annulla l'ingrandimento; quando è
+  grande come lo schermo la si fa uscire (`go_full`) e quando cambia misura rientra (`attach`). Per
+  provarlo in Wine serve un gestore finestre (openbox): senza, ogni `SetParent` si ferma 2 secondi.
 - RustDesk si comanda con `WM_COPYDATA` e un link `rustdesk://` (vi sta la password: mai sulla riga di
   comando). La finestra della sessione (`RustdeskMultiWindow`) RustDesk la nasconde e la riusa: va
   sempre restituita con `release` prima di distruggere il riquadro. Da finestra interna non sa se ha

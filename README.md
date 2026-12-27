@@ -18,10 +18,11 @@ The user interface is currently in Italian only.
 - **RustDesk** in a tab, using the installed client, with your own server and key if you self-host and
   with the saved password. To keep several sessions in separate tabs, clear "Open connection in new
   tab" in RustDesk's General settings. RustDesk must not be running as administrator.
+  Its full screen button works, and the session returns to its tab afterwards.
 - **File transfer** with [WinSCP](https://winscp.net) for SSH, or with RustDesk.
 - **SSH keys** (`.ppk`), per connection or for a whole folder.
 - **Reachability check**: automatic, manual or off, in general or per host and folder.
-- Folders with inherited properties, search, drag and drop, and a sidebar you can move or hide.
+- Folders with inherited properties, search, drag and drop, sorting by name or by hand (Ctrl+Up/Down), and a sidebar you can move or hide.
 
 ## Your connection file
 
