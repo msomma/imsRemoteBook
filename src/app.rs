@@ -1569,7 +1569,7 @@ impl App {
                     self.repaint.set(REPAINT);
                     // SAFETY: semplice interrogazione.
                     let front = unsafe { GetForegroundWindow() } == self.main;
-                    if front && self.active.get() == Some(n) && self.editor.borrow().is_none() {
+                    if front && self.active.get() == Some(n) && self.editor.borrow().is_none() && send(self.tree, TVM_GETEDITCONTROL, 0, 0) == 0 {
                         self.focus_session(n);
                     }
                 }
@@ -2308,7 +2308,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 ID_SEARCH if code == EN_CHANGE => app.search_changed(),
                 ID_EDITOR if code == EN_KILLFOCUS || code == CBN_KILLFOCUS => app.end_edit(true),
                 ID_SEARCH | ID_EDITOR => {}
-                _ => app.command(id),
+                // Menu e pulsanti hanno codice 0. Gli avvisi della casella con cui l'albero rinomina arrivano
+                // anche qui, con un numero suo che può essere quello di un comando (1: Apri).
+                _ if code == 0 => app.command(id),
+                _ => {}
             }
         }
         WM_NOTIFY => return app.notify(l),
