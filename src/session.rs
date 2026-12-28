@@ -1,6 +1,7 @@
 //! Una scheda: il suo riquadro e la sessione (PuTTY o Desktop remoto) che ci vive dentro.
 
 use std::{
+    path::{Path, PathBuf},
     process::Child,
     ptr::{null, null_mut},
     time::{Duration, Instant},
@@ -25,12 +26,16 @@ pub enum Content {
     Console { child: Child, hwnd: HWND, started: Instant },
     Rdp(Box<Rdp>),
     RustDesk(Box<Hosted>),
+    /// Un programma della cartella `plugin`, che crea la sua finestra dentro il riquadro.
+    Plugin { child: Child, hwnd: HWND },
     /// Sessione finita: resta il motivo, con il pulsante per riconnettersi.
     Ended(String),
 }
 
 pub struct Session {
-    pub node: usize,
+    /// La connessione dell'albero; nessuna per i plugin.
+    pub node: Option<usize>,
+    pub plugin: Option<PathBuf>,
     pub title: String,
     pub pane: HWND,
     pub content: Content,
@@ -75,6 +80,11 @@ pub fn start(book: &Book, i: usize, settings: &Settings, pane: HWND, main: HWND,
         }
         _ => Err("Questo protocollo non si apre in una scheda".into()),
     }
+}
+
+pub fn start_plugin(exe: &Path, pane: HWND) -> Result<Content, String> {
+    let child = launch::plugin(exe, pane as isize)?;
+    Ok(Content::Plugin { child, hwnd: null_mut() })
 }
 
 fn class_is_putty(h: HWND) -> bool {
@@ -214,7 +224,7 @@ impl Session {
             return;
         }
         let inner = match &self.content {
-            Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } => *hwnd,
+            Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } | Content::Plugin { hwnd, .. } => *hwnd,
             Content::Rdp(r) => r.hwnd,
             Content::RustDesk(r) => return r.fit(self.pane),
             Content::Ended(_) => return,
@@ -231,7 +241,7 @@ impl Session {
 
     pub fn focus(&self) {
         let h = match &self.content {
-            Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } => *hwnd,
+            Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } | Content::Plugin { hwnd, .. } => *hwnd,
             Content::Rdp(r) => r.hwnd,
             Content::RustDesk(r) => return r.focus(),
             Content::Ended(_) => self.pane,
@@ -329,6 +339,25 @@ impl Session {
                     Change::Failed
                 }
             },
+            Content::Plugin { child, hwnd } => {
+                if let Ok(Some(status)) = child.try_wait() {
+                    if status.success() && !hwnd.is_null() {
+                        return Change::Closed;
+                    }
+                    self.content = Content::Ended("Il plugin si è chiuso in modo imprevisto".into());
+                    return Change::Failed;
+                }
+                if !hwnd.is_null() {
+                    return Change::None;
+                }
+                // SAFETY: riquadro nostro.
+                *hwnd = unsafe { child_of_process(self.pane, child.id()) };
+                if hwnd.is_null() {
+                    return Change::None;
+                }
+                self.fit();
+                Change::Embedded
+            }
             Content::Ended(_) => Change::None,
         }
     }
@@ -341,10 +370,10 @@ impl Session {
             }
             // La chiusura della finestra avvisa anche i programmi che ci girano dentro.
             // SAFETY: come sopra.
-            Content::Console { hwnd, .. } if !hwnd.is_null() => unsafe {
+            Content::Console { hwnd, .. } | Content::Plugin { hwnd, .. } if !hwnd.is_null() => unsafe {
                 PostMessageW(*hwnd, WM_CLOSE, 0, 0);
             },
-            Content::Console { child, .. } => {
+            Content::Console { child, .. } | Content::Plugin { child, .. } => {
                 let _ = child.kill();
             }
             Content::Rdp(r) => r.disconnect(),
@@ -356,7 +385,7 @@ impl Session {
     /// Per una sessione che non si è chiusa in tempo.
     pub fn kill(&mut self) {
         match &mut self.content {
-            Content::Putty { child, .. } | Content::Console { child, .. } => {
+            Content::Putty { child, .. } | Content::Console { child, .. } | Content::Plugin { child, .. } => {
                 let _ = child.kill();
             }
             Content::RustDesk(r) => r.release(),
@@ -366,7 +395,7 @@ impl Session {
 
     pub fn finished(&mut self) -> bool {
         match &mut self.content {
-            Content::Putty { child, .. } | Content::Console { child, .. } => !matches!(child.try_wait(), Ok(None)),
+            Content::Putty { child, .. } | Content::Console { child, .. } | Content::Plugin { child, .. } => !matches!(child.try_wait(), Ok(None)),
             Content::Rdp(r) => r.is_idle(),
             Content::RustDesk(r) => r.finished(),
             Content::Ended(_) => true,

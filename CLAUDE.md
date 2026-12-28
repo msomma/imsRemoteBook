@@ -52,6 +52,9 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
   sempre restituita con `release` prima di distruggere il riquadro. Da finestra interna non sa se ha
   il focus: glielo dice `set_focused`, altrimenti cattura la tastiera anche fuori.
 - `RubricaControllo` (`plan::CHECK`) è un attributo nostro: mRemoteNG lo ignora e lo perde se salva.
+- Un plugin è un programma separato (`launch::plugins`, `Content::Plugin`): si avvia con `-hwndparent`, come
+  PuTTYNG, si chiude con `WM_CLOSE` e non riceve altro, mai password. Qui sta solo il meccanismo: i plugin
+  hanno i loro progetti, e quelli privati non vanno nominati in questo repository.
 - GUI in Win32 puro: i toolkit che disegnano da sé finiscono sotto le finestre incorporate.
 - Non copiare codice da mRemoteNG; non aggiungere eseguibili di terzi al repository.
 - Non aggirare gli antivirus (packer, offuscamento, esclusioni): i falsi positivi si segnalano.

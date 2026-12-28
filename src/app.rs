@@ -100,6 +100,9 @@ const CHECK_HOST: u16 = 52;
 const BAR_HIDE: u16 = 44;
 const BAR_SIDE: u16 = 45;
 const INHERIT: u16 = 43;
+/// Il primo plugin; gli altri di seguito.
+const PLUGIN: u16 = 300;
+const MAX_PLUGINS: usize = 20;
 const ID_SEARCH: u16 = 100;
 const ID_EDITOR: u16 = 101;
 
@@ -341,6 +344,11 @@ fn menu() -> HMENU {
                 InsertMenuW(p, 0, MF_BYPOSITION | MF_POPUP, popup(&list) as usize, wide("&Controllo di raggiungibilità").as_ptr());
             }
             AppendMenuW(m, MF_POPUP, p as usize, wide(title).as_ptr());
+        }
+        let plugins = launch::plugins();
+        if !plugins.is_empty() {
+            let list: Vec<(u16, &str)> = plugins.iter().take(MAX_PLUGINS).enumerate().map(|(n, (name, _))| (PLUGIN + n as u16, name.as_str())).collect();
+            InsertMenuW(m, 5, MF_BYPOSITION | MF_POPUP, popup(&list) as usize, wide("&Plugin").as_ptr());
         }
         m
     }
@@ -681,9 +689,10 @@ impl App {
             let mut sessions = self.sessions.borrow_mut();
             let mut missing = Vec::new();
             for (n, s) in sessions.iter_mut().enumerate() {
-                let id = old.as_ref().map_or("", |b| b.get(s.node, "Id"));
+                let Some(node) = s.node else { continue };
+                let id = old.as_ref().map_or("", |b| b.get(node, "Id"));
                 match ids.get(id) {
-                    Some(i) => s.node = *i,
+                    Some(i) => s.node = Some(*i),
                     None => missing.push(n),
                 }
             }
@@ -698,6 +707,7 @@ impl App {
         let total = book.order().iter().filter(|i| !book.nodes[**i].is_folder).count();
         let note = if book.default_key { " - attenzione: il file non ha una password propria" } else { "" };
         *self.book.borrow_mut() = Some(book);
+        self.repaint.set(REPAINT);
         *self.on_disk.borrow_mut() = text;
         *self.path.borrow_mut() = Some(path.clone());
         self.settings.borrow_mut().book = Some(path);
@@ -776,7 +786,7 @@ impl App {
         }
         let query = text_of(self.search);
         let filtered = !query.trim().is_empty();
-        let live: HashSet<usize> = self.sessions.borrow().iter().map(|s| s.node).collect();
+        let live: HashSet<usize> = self.sessions.borrow().iter().filter_map(|s| s.node).collect();
         let (root_name, list) = {
             let book = self.book.borrow();
             let Some(b) = book.as_ref() else { return };
@@ -938,7 +948,7 @@ impl App {
             let Some(b) = b.as_ref() else { return };
             (wide(b.get(node, "Name")), if b.nodes[node].is_folder { 1 } else { image_for(b, node) }, self.dot(b, node))
         };
-        let bold = self.sessions.borrow().iter().any(|s| s.node == node);
+        let bold = self.sessions.borrow().iter().any(|s| s.node == Some(node));
         let Some(h) = self.items.borrow().get(&node).copied() else { return };
         // SAFETY: struttura azzerata; il testo vive oltre la chiamata.
         let mut t: TVITEMW = unsafe { std::mem::zeroed() };
@@ -1320,7 +1330,7 @@ impl App {
 
     fn connect(&self, node: usize, always_new: bool) {
         self.end_edit(true);
-        let open = self.sessions.borrow().iter().position(|s| s.node == node);
+        let open = self.sessions.borrow().iter().position(|s| s.node == Some(node));
         if let Some(n) = open.filter(|_| !always_new) {
             self.show_tab(n, true);
             let ended = !self.sessions.borrow()[n].is_live();
@@ -1346,8 +1356,29 @@ impl App {
         if web {
             return self.connect_window(node, false);
         }
+        self.add_tab(Some(node), None, title);
+        self.update_item(node);
+    }
+
+    fn open_plugin(&self, n: usize) {
+        self.end_edit(true);
+        let Some((title, exe)) = launch::plugins().into_iter().nth(n) else { return };
+        let open = self.sessions.borrow().iter().position(|s| s.plugin.as_ref() == Some(&exe));
+        match open {
+            Some(n) => {
+                self.show_tab(n, true);
+                let ended = !self.sessions.borrow()[n].is_live();
+                if ended {
+                    self.reconnect(n);
+                }
+            }
+            None => self.add_tab(None, Some(exe), title),
+        }
+    }
+
+    fn add_tab(&self, node: Option<usize>, plugin: Option<PathBuf>, title: String) {
         let pane = child(self.main, "ImsRemoteBookPane", "", WS_CLIPCHILDREN, 0, 0);
-        let session = Session { node, title, pane, content: Content::Ended("Connessione in corso...".into()), resized: None };
+        let session = Session { node, plugin, title, pane, content: Content::Ended("Connessione in corso...".into()), resized: None };
         let n = {
             let mut s = self.sessions.borrow_mut();
             s.push(session);
@@ -1357,18 +1388,17 @@ impl App {
         self.layout();
         self.show_tab(n, false);
         self.reconnect(n);
-        self.update_item(node);
     }
 
     /// Avvia (o riavvia) la sessione della scheda `n`.
     fn reconnect(&self, n: usize) {
-        let Some((node, pane, title)) = self.sessions.borrow().get(n).map(|s| (s.node, s.pane, s.title.clone())) else { return };
+        let Some((node, plugin, pane, title)) = self.sessions.borrow().get(n).map(|s| (s.node, s.plugin.clone(), s.pane, s.title.clone())) else { return };
         let old = std::mem::replace(&mut self.sessions.borrow_mut()[n].content, Content::Ended("Connessione in corso...".into()));
         if let Content::Rdp(r) = &old {
             // SAFETY: finestra nostra.
             unsafe { ShowWindow(r.hwnd, SW_HIDE) };
         }
-        let mut old = Session { node, title: String::new(), pane: null_mut(), content: old, resized: None };
+        let mut old = Session { node, plugin: None, title: String::new(), pane: null_mut(), content: old, resized: None };
         old.close();
         self.closing.borrow_mut().push((old, Instant::now()));
         // SAFETY: riquadro nostro.
@@ -1377,9 +1407,10 @@ impl App {
         self.busy.set(true);
         let result = {
             let (book, settings) = (self.book.borrow(), self.settings.borrow());
-            match book.as_ref() {
-                Some(b) => session::start(b, node, &settings, pane, self.main, self.dpi.get(), WM_SESSION),
-                None => Err("Nessun file aperto".into()),
+            match (book.as_ref(), node, &plugin) {
+                (_, _, Some(exe)) => session::start_plugin(exe, pane).map(|c| (c, "")),
+                (Some(b), Some(node), _) => session::start(b, node, &settings, pane, self.main, self.dpi.get(), WM_SESSION),
+                _ => Err("Nessun file aperto".into()),
             }
         };
         self.busy.set(false);
@@ -1504,7 +1535,7 @@ impl App {
         self.fit(n);
         self.repaint.set(REPAINT);
         let node = self.sessions.borrow()[n].node;
-        if self.current.get() != Some(node) {
+        if let Some(node) = node.filter(|_| self.current.get() != node) {
             self.select(node);
         }
         if focus {
@@ -1539,7 +1570,9 @@ impl App {
         if let Some(a) = active {
             self.show_tab(a, false);
         }
-        self.update_item(node);
+        if let Some(node) = node {
+            self.update_item(node);
+        }
     }
 
     fn close_all(&self) {
@@ -1807,7 +1840,7 @@ impl App {
         let gone: Vec<usize> = {
             let (b, s) = (self.book.borrow(), self.sessions.borrow());
             let b = b.as_ref().unwrap();
-            (0..s.len()).filter(|n| b.is_inside(s[*n].node, node)).collect()
+            (0..s.len()).filter(|n| s[*n].node.is_some_and(|i| b.is_inside(i, node))).collect()
         };
         for n in gone.into_iter().rev() {
             self.close_tab(n);
@@ -1877,6 +1910,7 @@ impl App {
                 Some(c) if self.is_rdp(c) => self.connect_window(c, true),
                 _ => self.status("Scegli prima una connessione RDP"),
             },
+            PLUGIN.. => self.open_plugin((id - PLUGIN) as usize),
             RECONNECT => {
                 if let Some(a) = active {
                     self.reconnect(a);
@@ -2146,7 +2180,7 @@ impl App {
                     self.current.set((param != ROOT).then_some(param as usize));
                     self.fill_props();
                     // Se la connessione è già aperta, porta in primo piano la sua scheda.
-                    let open = self.sessions.borrow().iter().position(|s| s.node as isize == param);
+                    let open = self.sessions.borrow().iter().position(|s| s.node.is_some_and(|n| n as isize == param));
                     if let Some(n) = open.filter(|n| self.active.get() != Some(*n)) {
                         self.show_tab(n, false);
                     }
@@ -2271,7 +2305,9 @@ impl App {
                             _ => ("Schermo intero", false),
                         };
                         let entries = [(RECONNECT, "Riconnetti"), (CONNECT_NEW, "Apri un'altra scheda uguale"), (FULLSCREEN, full), (0, ""), (CLOSE_TAB, "Chiudi"), (CLOSE_OTHERS, "Chiudi le altre")];
-                        self.track(&entries, if on { &[] } else { &[FULLSCREEN] }, 0, None);
+                        let plugin = self.sessions.borrow()[n].plugin.is_some();
+                        let off: &[u16] = if plugin { &[CONNECT_NEW, FULLSCREEN] } else if on { &[] } else { &[FULLSCREEN] };
+                        self.track(&entries, off, 0, None);
                     }
                 }
                 _ => {}
@@ -2400,7 +2436,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             return 0;
         }
         WM_CLOSE => {
-            let live = app.sessions.borrow().iter().filter(|s| s.is_live()).count();
+            let live = app.sessions.borrow().iter().filter(|s| s.is_live() && s.plugin.is_none()).count();
             let question = if live == 1 { "C'è una sessione aperta. Chiudere tutto?".into() } else { format!("Ci sono {live} sessioni aperte. Chiudere tutto?") };
             if live > 0 && message(h, &question, MB_ICONQUESTION | MB_YESNO) != IDYES {
                 return 0;
