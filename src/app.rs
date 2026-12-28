@@ -480,11 +480,12 @@ impl App {
             let old = [self.font.replace(CreateFontIndirectW(&f)), self.bold.get()];
             f.lfWeight = 600;
             self.bold.set(CreateFontIndirectW(&f));
-            let all = [self.tree, self.search, self.list, self.help, self.tabs, self.status, self.empty, self.toggle];
+            let all = [self.tree, self.search, self.list, self.help, self.status, self.empty, self.toggle];
             for h in all.iter().chain(&self.buttons) {
                 send(*h, WM_SETFONT, self.font.get() as usize, 1);
             }
-            for h in self.captions {
+            // Le schede si misurano in grassetto, perché quella attiva lo è.
+            for h in self.captions.into_iter().chain([self.tabs]) {
                 send(h, WM_SETFONT, self.bold.get() as usize, 1);
             }
             for f in old.into_iter().filter(|f| !f.is_null()) {
@@ -1489,6 +1490,8 @@ impl App {
         }
         self.active.set(Some(n));
         send(self.tabs, TCM_SETCURSEL, n, 0);
+        // Con un clic la barra si è già disegnata prima di avvisarci, con la scheda di prima in evidenza.
+        self.redraw_tabs();
         // SAFETY: riquadri nostri. Prima si mostra il nuovo, poi si nascondono gli altri: niente sfarfallio.
         unsafe {
             ShowWindow(panes[n], SW_SHOW);
@@ -1639,11 +1642,11 @@ impl App {
         let n = d.itemID as usize;
         let Some((title, live)) = self.sessions.borrow().get(n).map(|s| (wide(&s.title), s.is_live())) else { return };
         let active = self.active.get() == Some(n);
-        let (back, front) = if active { (COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT) } else { (COLOR_BTNFACE, COLOR_BTNTEXT) };
+        let (back, front) = if active { (COLOR_WINDOW, COLOR_WINDOWTEXT) } else { (COLOR_3DLIGHT, COLOR_BTNTEXT) };
         FillRect(d.hDC, &d.rcItem, GetSysColorBrush(back));
         SetBkMode(d.hDC, TRANSPARENT as i32);
         SetTextColor(d.hDC, GetSysColor(if live || active { front } else { COLOR_GRAYTEXT }));
-        let old = SelectObject(d.hDC, self.font.get());
+        let old = SelectObject(d.hDC, if active { self.bold.get() } else { self.font.get() });
         let mut r = d.rcItem;
         r.left += self.px(8);
         r.right -= self.px(20);
