@@ -3,6 +3,7 @@
 //! Regola per i RefCell: SendMessage richiama subito `wndproc`, quindi nessun prestito deve
 //! restare aperto mentre si parla con una finestra.
 
+mod branches;
 mod shared;
 
 use std::{
@@ -224,6 +225,7 @@ struct App {
     extra: Cell<Option<usize>>,
     shared: RefCell<Shared>,
     shared_busy: Cell<bool>,
+    branches: RefCell<branches::State>,
     /// Il nodo condiviso di cui il server ha appena mandato le password.
     granted: Cell<Option<usize>>,
     /// Le connessioni del file come sono state lette o salvate l'ultima volta.
@@ -512,6 +514,7 @@ impl App {
             extra: Cell::new(None),
             shared: RefCell::default(),
             shared_busy: Cell::default(),
+            branches: RefCell::default(),
             granted: Cell::default(),
             saved: RefCell::default(),
             building: Cell::default(),

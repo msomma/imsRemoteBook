@@ -1,7 +1,8 @@
 //! Utenti, gruppi, permessi e connessioni. Qui si decide che cosa può fare ognuno: niente rete né file.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use ims_remote_book::branch::Offer;
 use ims_remote_book::shared::{inherited, marker, Attrs, Item, Op, Tree, DELETE, EDIT, READ, SECRETS, SEE, USE};
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +56,45 @@ pub struct Data {
     pub grants: Vec<Grant>,
     /// I fratelli stanno nel loro ordine.
     pub nodes: Vec<Node>,
+    /// Per nome del plugin. Resta anche se il plugin non c'è più: potrebbe tornare.
+    #[serde(default)]
+    pub plugins: BTreeMap<String, Kept>,
+}
+
+/// Ciò che si conserva di un plugin.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Kept {
+    pub store: Option<String>,
+    pub grants: Vec<Grant>,
+}
+
+/// I permessi lungo una strada, dalla cartella più interna alla radice. Una scelta fatta per l'utente
+/// vince su quelle dei suoi gruppi, che si sommano. Per ognuno conta la cartella più vicina.
+pub fn granted(grants: &[Grant], user: &User, path: &[&str]) -> Rights {
+    let nearest = |who: &str| path.iter().find_map(|f| grants.iter().find(|g| g.who == who && g.folder == *f)).map(|g| &g.can);
+    match nearest(&user.id) {
+        Some(own) => own.clone(),
+        None => user.groups.iter().filter_map(|g| nearest(g)).flatten().cloned().collect(),
+    }
+}
+
+/// Sostituisce i permessi di `who` su `folder`. Restituisce la frase per il registro.
+fn set_grant(grants: &mut Vec<Grant>, known: &[&str], who: (String, &str), folder: (String, &str), can: Option<Rights>) -> Res<String> {
+    let ((who, name), (folder, place)) = (who, folder);
+    let Some(mut can) = can else {
+        grants.retain(|g| g.who != who || g.folder != folder);
+        return Ok(format!("ha tolto i permessi propri di \"{name}\" su \"{place}\""));
+    };
+    if can.iter().any(|r| !known.contains(&r.as_str())) {
+        return Err("Permesso sconosciuto".into());
+    }
+    if !can.is_empty() {
+        can.insert(SEE.into());
+    }
+    let list = if can.is_empty() { "nessuno".into() } else { can.iter().cloned().collect::<Vec<_>>().join(", ") };
+    grants.retain(|g| g.who != who || g.folder != folder);
+    grants.push(Grant { who, folder, can });
+    Ok(format!("ha dato a \"{name}\" su \"{place}\" i permessi: {list}"))
 }
 
 #[derive(Deserialize)]
@@ -66,7 +106,7 @@ pub enum Admin {
     SaveGroup { id: String, name: String },
     DeleteGroup { id: String },
     /// `None`: torna a valere ciò che è scelto più in alto.
-    Grant { who: String, folder: String, can: Option<Rights> },
+    Grant { who: String, folder: String, can: Option<Rights>, #[serde(default)] plugin: String },
 }
 
 pub fn new_id() -> String {
@@ -121,8 +161,6 @@ impl<'a> Index<'a> {
         self.at.get(id).copied()
     }
 
-    /// Una scelta fatta per l'utente vince su quelle dei suoi gruppi, che si sommano. Per ognuno conta
-    /// la cartella più vicina.
     fn rights(&self, user: &User, id: &str) -> Rights {
         if user.admin {
             return RIGHTS.iter().map(|r| r.to_string()).collect();
@@ -136,11 +174,7 @@ impl<'a> Index<'a> {
             cur = &n.parent;
         }
         path.push("");
-        let nearest = |who: &str| path.iter().find_map(|f| self.data.grants.iter().find(|g| g.who == who && g.folder == *f)).map(|g| &g.can);
-        match nearest(&user.id) {
-            Some(own) => own.clone(),
-            None => user.groups.iter().filter_map(|g| nearest(g)).flatten().cloned().collect(),
-        }
+        granted(&self.data.grants, user, &path)
     }
 
     /// Il nodo che possiede davvero un valore.
@@ -391,10 +425,10 @@ impl Data {
     }
 
     /// Un comando della pagina di gestione. Con la frase per il registro, l'utente le cui sessioni vanno chiuse.
-    pub fn admin(&mut self, op: Admin, hash: impl FnOnce(&str) -> String) -> Res<(String, Option<String>)> {
+    pub fn admin(&mut self, op: Admin, offers: &[(String, Offer)], hash: impl FnOnce(&str) -> String) -> Res<(String, Option<String>)> {
         let mut new = self.clone();
         new.rev += 1;
-        let done = new.admin_one(op, hash)?;
+        let done = new.admin_one(op, offers, hash)?;
         if !new.users.iter().any(|u| u.admin && !u.disabled) {
             return Err("Deve restare almeno un amministratore attivo".into());
         }
@@ -402,7 +436,13 @@ impl Data {
         Ok(done)
     }
 
-    fn admin_one(&mut self, op: Admin, hash: impl FnOnce(&str) -> String) -> Res<(String, Option<String>)> {
+    /// Chi non c'è più non deve lasciare permessi in giro.
+    fn forget(&mut self, who: &str) {
+        self.grants.retain(|g| g.who != who);
+        self.plugins.values_mut().for_each(|p| p.grants.retain(|g| g.who != who));
+    }
+
+    fn admin_one(&mut self, op: Admin, offers: &[(String, Offer)], hash: impl FnOnce(&str) -> String) -> Res<(String, Option<String>)> {
         match op {
             Admin::SaveUser { id, name, admin, disabled, groups, password } => {
                 let name = clean_name(&name)?;
@@ -433,7 +473,7 @@ impl Data {
             Admin::DeleteUser { id } => {
                 let name = self.users.iter().find(|u| u.id == id).ok_or("L'utente non c'è più")?.name.clone();
                 self.users.retain(|u| u.id != id);
-                self.grants.retain(|g| g.who != id);
+                self.forget(&id);
                 Ok((format!("ha eliminato l'utente \"{name}\""), Some(id)))
             }
             Admin::SaveGroup { id, name } => {
@@ -452,33 +492,30 @@ impl Data {
             Admin::DeleteGroup { id } => {
                 let name = self.groups.iter().find(|g| g.id == id).ok_or("Il gruppo non c'è più")?.name.clone();
                 self.groups.retain(|g| g.id != id);
-                self.grants.retain(|g| g.who != id);
+                self.forget(&id);
                 self.users.iter_mut().for_each(|u| u.groups.retain(|g| *g != id));
                 Ok((format!("ha eliminato il gruppo \"{name}\""), None))
             }
-            Admin::Grant { who, folder, can } => {
+            Admin::Grant { who, folder, can, plugin } => {
                 let name = (self.users.iter().map(|u| (&u.id, &u.name)))
                     .chain(self.groups.iter().map(|g| (&g.id, &g.name)))
                     .find(|(id, _)| **id == who)
                     .ok_or("L'utente o il gruppo non c'è più")?
                     .1
                     .clone();
+                if !plugin.is_empty() {
+                    let offer = offers.iter().find(|o| o.0 == plugin).map(|o| &o.1).ok_or("Il plugin non è in funzione")?;
+                    let node = offer.nodes.iter().find(|n| n.area && n.id == folder).ok_or("La cartella non c'è più")?;
+                    let known: Vec<&str> = offer.rights.iter().map(|r| r.0.as_str()).collect();
+                    let grants = &mut self.plugins.entry(plugin).or_default().grants;
+                    return Ok((set_grant(grants, &known, (who, &name), (folder, &node.text), can)?, None));
+                }
                 let place = match self.nodes.iter().find(|n| n.id == folder) {
                     Some(n) if n.folder => n.name().to_owned(),
                     None if folder.is_empty() => "tutto".into(),
                     _ => return Err("La cartella non c'è più".into()),
                 };
-                self.grants.retain(|g| g.who != who || g.folder != folder);
-                let Some(mut can) = can else { return Ok((format!("ha tolto i permessi propri di \"{name}\" su \"{place}\""), None)) };
-                if can.iter().any(|r| !RIGHTS.contains(&r.as_str())) {
-                    return Err("Permesso sconosciuto".into());
-                }
-                if !can.is_empty() {
-                    can.insert(SEE.into());
-                }
-                let list = if can.is_empty() { "nessuno".into() } else { can.iter().cloned().collect::<Vec<_>>().join(", ") };
-                self.grants.push(Grant { who, folder, can });
-                Ok((format!("ha dato a \"{name}\" su \"{place}\" i permessi: {list}"), None))
+                Ok((set_grant(&mut self.grants, &RIGHTS, (who, &name), (folder, &place), can)?, None))
             }
         }
     }
@@ -508,6 +545,7 @@ mod tests {
             rev: 1,
             users: vec![User { admin: true, ..user("capo", &[]) }, user("anna", &["tecnici"]), user("luca", &["tecnici", "stagisti"])],
             groups: vec![Group { id: "tecnici".into(), name: "Tecnici".into() }, Group { id: "stagisti".into(), name: "Stagisti".into() }],
+            plugins: BTreeMap::new(),
             grants,
             nodes: vec![
                 node("cartella-clienti", "", &[("Password", "segreta"), ("Username", "admin"), ("Descr", "riservata")]),
@@ -635,7 +673,9 @@ mod tests {
     #[test]
     fn gestione() {
         let mut d = data(vec![grant("tecnici", "cartella-interni", &[SEE])]);
-        let mut run = |j: &str| d.admin(serde_json::from_str(j).unwrap(), |p| format!("hash:{p}"));
+        let area = |id: &str| ims_remote_book::branch::Offered { id: id.into(), text: "Sala".into(), area: id == "f1", ..Default::default() };
+        let offers = [("Finto".to_owned(), Offer { rights: vec![(SEE.into(), String::new()), ("spegnere".into(), String::new())], edit: String::new(), nodes: vec![area("f1"), area("x")] })];
+        let mut run = |j: &str| d.admin(serde_json::from_str(j).unwrap(), &offers, |p| format!("hash:{p}"));
         assert!(run(r#"{"op":"delete_user","id":"capo"}"#).unwrap_err().contains("amministratore"));
         assert!(run(r#"{"op":"save_user","id":"capo","name":"capo","admin":true,"disabled":true,"groups":[]}"#).is_err());
         assert!(run(r#"{"op":"save_user","id":"","name":"ANNA","admin":false,"disabled":false,"groups":[],"password":"0123456789"}"#).is_err());
@@ -645,10 +685,21 @@ mod tests {
         assert!(run(r#"{"op":"grant","who":"stagisti","folder":"server-uno","can":[]}"#).is_err());
         assert!(run(r#"{"op":"grant","who":"stagisti","folder":"","can":["tutto"]}"#).is_err());
         assert_eq!(run(r#"{"op":"save_user","id":"anna","name":"anna","admin":false,"disabled":true,"groups":[]}"#).unwrap().1.unwrap(), "anna");
+        let said = run(r#"{"op":"grant","plugin":"Finto","who":"tecnici","folder":"f1","can":["spegnere"]}"#).unwrap().0;
+        assert_eq!(said, "ha dato a \"Tecnici\" su \"Sala\" i permessi: spegnere, vedere");
+        run(r#"{"op":"grant","plugin":"Finto","who":"stagisti","folder":"f1","can":["spegnere"]}"#).unwrap();
+        for bad in [r#""plugin":"Finto","folder":"f1","can":["password"]"#, r#""plugin":"Finto","folder":"x","can":[]"#, r#""plugin":"Altro","folder":"f1","can":[]"#] {
+            assert!(run(&format!("{{\"op\":\"grant\",\"who\":\"stagisti\",{bad}}}")).is_err());
+        }
         run(r#"{"op":"delete_group","id":"tecnici"}"#).unwrap();
         let eva = d.user_named("eva").unwrap();
         assert!(eva.must_change && eva.hash == "hash:0123456789" && eva.groups.is_empty());
         assert_eq!(d.grants.len(), 1);
+        assert_eq!(d.plugins["Finto"].grants.iter().map(|g| g.who.as_str()).collect::<Vec<_>>(), ["stagisti"]);
+        // Un archivio della 0.9.0, senza plugin, si apre ancora.
+        let mut old = serde_json::to_value(&d).unwrap();
+        old.as_object_mut().unwrap().remove("plugins");
+        assert!(serde_json::from_value::<Data>(old).unwrap().plugins.is_empty());
         assert!(d.grants[0].can.contains(SEE));
     }
 }

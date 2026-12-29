@@ -5,7 +5,7 @@ use std::{
     os::windows::io::AsRawHandle,
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{channel, Receiver},
+    sync::mpsc::{channel, Receiver, Sender},
 };
 
 use ims_remote_book::tree::{self, Message, Node, Reader};
@@ -13,13 +13,18 @@ use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::AllowSetFore
 
 pub struct Plugin {
     pub name: String,
-    child: Child,
+    /// `None` per un ramo che arriva dal server condiviso.
+    child: Option<Child>,
     input: Option<ChildStdin>,
     pub inbox: Receiver<Message>,
     pub nodes: Vec<Node>,
     /// L'ultimo albero arrivato, che aspetta il momento buono per essere mostrato.
     pub pending: Option<Vec<Node>>,
     pub alive: bool,
+    /// Dal server condiviso: i comandi dati, che aspettano di partire.
+    pub orders: Vec<Vec<String>>,
+    /// Dal server condiviso: l'altro capo di `inbox`.
+    voice: Option<Sender<Message>>,
 }
 
 fn programs() -> Vec<PathBuf> {
@@ -59,7 +64,7 @@ pub fn start_all(owner: HWND) -> (Vec<Plugin>, Vec<String>) {
                         }
                     });
                 }
-                all.push(Plugin { name, child, input, inbox, nodes: Vec::new(), pending: None, alive: true });
+                all.push(Plugin { name, child: Some(child), input, inbox, nodes: Vec::new(), pending: None, alive: true, orders: Vec::new(), voice: None });
             }
             Err(e) => bad.push(format!("Il plugin {name} non parte: {e}")),
         }
@@ -68,9 +73,28 @@ pub fn start_all(owner: HWND) -> (Vec<Plugin>, Vec<String>) {
 }
 
 impl Plugin {
+    pub fn from_server(name: &str) -> Self {
+        let (voice, inbox) = channel();
+        Self { name: name.into(), child: None, input: None, inbox, nodes: Vec::new(), pending: None, alive: true, orders: Vec::new(), voice: Some(voice) }
+    }
+
+    pub fn remote(&self) -> bool {
+        self.voice.is_some()
+    }
+
+    /// Un messaggio come se l'avesse scritto il plugin.
+    pub fn hear(&self, m: Message) {
+        if let Some(v) = &self.voice {
+            let _ = v.send(m);
+        }
+    }
+
     pub fn send(&mut self, fields: &[&str]) {
+        let Some(child) = &self.child else {
+            return self.orders.push(fields.iter().map(|f| f.to_string()).collect());
+        };
         // SAFETY: semplice permesso: i messaggi del plugin devono comparire davanti a noi.
-        unsafe { AllowSetForegroundWindow(self.child.id()) };
+        unsafe { AllowSetForegroundWindow(child.id()) };
         if let Some(i) = &mut self.input {
             let _ = i.write_all(tree::command(fields).as_bytes());
         }
@@ -83,10 +107,11 @@ impl Plugin {
 
     /// Aspetta che esca, per lasciargli chiudere i suoi collegamenti; poi lo ferma.
     pub fn wait(&mut self, milliseconds: u32) {
+        let Some(child) = &mut self.child else { return };
         // SAFETY: processo figlio nostro, ancora posseduto da `child`.
-        let done = unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.child.as_raw_handle(), milliseconds) } == 0;
+        let done = unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(child.as_raw_handle(), milliseconds) } == 0;
         if !done {
-            let _ = self.child.kill();
+            let _ = child.kill();
         }
     }
 }

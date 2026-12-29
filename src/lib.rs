@@ -1,3 +1,4 @@
+pub mod branch;
 pub mod check;
 pub mod confcons;
 pub mod plan;

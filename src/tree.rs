@@ -29,7 +29,7 @@
 //! `expand <id>`, `collapse <id>`, `rename <id> <testo>`, `delete <id>` (Canc), `refresh` (F5) e
 //! `move <id> <id di arrivo> before|inside|after`.
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Node {
     pub id: String,
     pub parent: String,

@@ -68,7 +68,8 @@ Se un altro programma ha cambiato il file nel frattempo, viene chiesto prima di 
 - **HTTP/HTTPS**: il browser predefinito.
 - **Plugin**: ogni programma `.exe` nella cartella `plugin`, accanto a `imsRemoteBook.exe`, parte con il
   programma e aggiunge il suo ramo all'albero, sotto le connessioni, con menu, cartelle e un riepilogo in
-  una scheda. Il dialogo fra i due è descritto in `src/tree.rs`. Mettici solo programmi di cui ti fidi.
+  una scheda. Il dialogo fra i due è descritto in `src/tree.rs`; quello con i plugin del server condiviso, che
+  hanno permessi per utente, in `src/branch.rs`. Mettici solo programmi di cui ti fidi.
 
 ## Chiavi SSH
 

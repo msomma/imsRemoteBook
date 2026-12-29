@@ -7,7 +7,10 @@ use std::{
     sync::mpsc::{channel, Receiver, Sender},
 };
 
-use ims_remote_book::shared::{Op, Tree};
+use ims_remote_book::{
+    branch::{Branches, Command, Outcome},
+    shared::{Op, Tree},
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::{
@@ -35,6 +38,8 @@ pub enum Job {
     Ops(Vec<Op>),
     Secret { node: usize, id: String, read: bool },
     Password { new: String },
+    Branches { rev: String, last: u64 },
+    Command(Command),
 }
 
 pub enum Reply {
@@ -51,6 +56,8 @@ pub enum Reply {
     /// Le modifiche non sono passate.
     Refused(String),
     Secret(usize, Result<HashMap<String, String>, String>),
+    Branches(Result<Branches, String>),
+    Command(Command, Box<Result<Outcome, String>>),
     Offline(String),
 }
 
@@ -103,6 +110,8 @@ impl Worker {
             Job::Ops(ops) => self.ask("ops", json!({ "ops": ops })),
             Job::Secret { id, read, .. } => self.ask("secret", json!({ "id": id, "read": read })),
             Job::Password { new } => self.ask("password", json!({ "old": self.login.password, "new": new })),
+            Job::Branches { rev, last } => self.ask("branches", json!({ "rev": rev, "last": last })),
+            Job::Command(c) => self.ask("command", json!(c)),
         };
         let v = match r {
             Ok(v) => v,
@@ -115,6 +124,8 @@ impl Worker {
                     Job::Ops(_) => Reply::Refused(e),
                     Job::Secret { node, .. } => Reply::Secret(node, Err(e)),
                     Job::Password { .. } => Reply::PasswordChanged(Err(e)),
+                    Job::Branches { .. } => Reply::Branches(Err(e)),
+                    Job::Command(c) => Reply::Command(c, Box::new(Err(e))),
                 }
             }
         };
@@ -125,6 +136,8 @@ impl Worker {
                 self.login.password = new.clone();
                 Reply::PasswordChanged(Ok(new))
             }
+            Job::Branches { .. } => Reply::Branches(serde_json::from_value(v).map_err(bad)),
+            Job::Command(c) => Reply::Command(c, Box::new(serde_json::from_value(v).map_err(bad))),
             Job::Ops(_) => serde_json::from_value(v).map_or_else(|e| Reply::Refused(bad(e)), Reply::Done),
             _ if v.is_null() => Reply::Same,
             _ => serde_json::from_value(v).map_or_else(|e| Reply::Offline(bad(e)), Reply::Tree),

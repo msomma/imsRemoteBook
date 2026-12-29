@@ -100,8 +100,8 @@ fn serve(tcp: TcpStream, from: SocketAddr, tls: Arc<ServerConfig>, server: &Serv
     s.flush().ok()
 }
 
-pub fn run(listener: TcpListener, tls: ServerConfig, server: Server) {
-    let (tls, server, open) = (Arc::new(tls), Arc::new(server), Arc::new(AtomicUsize::new(0)));
+pub fn run(listener: TcpListener, tls: ServerConfig, server: Arc<Server>) {
+    let (tls, server, open) = (Arc::new(tls), server, Arc::new(AtomicUsize::new(0)));
     /// Libera il posto anche se il thread va in panico.
     struct Place(Arc<AtomicUsize>);
     impl Drop for Place {

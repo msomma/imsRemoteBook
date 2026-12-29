@@ -48,6 +48,14 @@ se ne contiene una permessa, se ne vedono il nome e i valori che servono là sot
 - Chi può modificare una connessione può cambiarne l'indirizzo, e quindi dove finisce la password: dai quel
   permesso solo a chi ti fidi.
 
+## Plugin
+
+I programmi nella cartella `plugin-server`, accanto al server, aggiungono un ramo all'albero di chi ne ha il permesso:
+sul PC non serve installare nulla. Riavvia il server dopo averne messo uno (su Linux rendilo eseguibile con `chmod +x`).
+All'inizio lo vedono solo gli amministratori: in "Permessi" compare una seconda scelta, con i permessi e le cartelle
+del plugin. Ciò che conserva sta nell'archivio cifrato. Mettici solo programmi di cui ti fidi: funzionano con gli
+stessi diritti del server.
+
 ## Dati, chiavi e copie
 
 | | Linux | Windows |

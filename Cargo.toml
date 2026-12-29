@@ -3,7 +3,7 @@ members = [".", "server"]
 
 [package]
 name = "ims-remote-book"
-version = "0.9.0"
+version = "0.10.0"
 license = "GPL-2.0-or-later"
 repository = "https://github.com/msomma/imsRemoteBook"
 edition = "2021"

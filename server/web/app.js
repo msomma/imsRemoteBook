@@ -1,7 +1,7 @@
 "use strict";
 const RIGHTS = [["vedere", "Vedere"], ["connettersi", "Connettersi"], ["password", "Leggere la password"], ["modificare", "Creare e modificare"], ["eliminare", "Eliminare e spostare"]];
 const $ = s => document.querySelector(s);
-let token = sessionStorage.getItem("token") || "", me = null, state = null, chosen = "";
+let token = sessionStorage.getItem("token") || "", me = null, state = null, chosen = "", what = "";
 
 function el(tag, props = {}, ...children) {
   const e = document.createElement(tag);
@@ -109,28 +109,35 @@ function rightsPage() {
   if (!all.length) return show(el("h2", {}, "Permessi"), el("p", { className: "hint" }, "Crea prima un gruppo o un utente che non sia amministratore: gli amministratori possono già fare tutto."));
   if (!all.some(a => a[0] === chosen)) chosen = all[0][0];
   const pick = el("select", { "aria-label": "Di chi", onchange: () => { chosen = pick.value; say(""); rightsPage(); } }, ...all.map(([value, text]) => el("option", { value, selected: value === chosen }, text)));
-  const own = f => state.grants.find(g => g.who === chosen && g.folder === f)?.can;
-  const table = el("table", {}, el("tr", {}, el("th", {}, "Cartella"), ...RIGHTS.map(r => el("th", {}, r[1])), el("th", {}, "")));
+  // Ogni plugin del server ha i suoi permessi e le sue cartelle; senza plugin c'è una scelta sola.
+  const plugin = state.plugins.find(p => p.name === what);
+  what = plugin?.name || "";
+  const { rights, grants, folders } = plugin || { rights: RIGHTS, grants: state.grants, folders: state.folders };
+  const subject = el("select", { "aria-label": "Su che cosa", onchange: () => { what = subject.value; say(""); rightsPage(); } }, el("option", { value: "" }, "Connessioni"), ...state.plugins.map(p => el("option", { value: p.name, selected: p.name === what }, p.title)));
+  const own = f => grants.find(g => g.who === chosen && g.folder === f)?.can;
+  const table = el("table", {}, el("tr", {}, el("th", {}, "Cartella"), ...rights.map(r => el("th", {}, r[1])), el("th", {}, "")));
   const row = (id, name, depth, above) => {
     const mine = own(id), can = mine || above;
     const save = (list, text) => attempt(async () => {
-      try { await admin({ op: "grant", who: chosen, folder: id, can: list }, text); } finally { rightsPage(); }
+      try { await admin({ op: "grant", plugin: what, who: chosen, folder: id, can: list }, text); } finally { rightsPage(); }
     })();
     const first = el("td", {}, name);
     first.style.paddingLeft = 10 + depth * 22 + "px";
-    table.append(el("tr", { className: mine ? "" : "inherited" }, first, ...RIGHTS.map(([key, label]) => el("td", { className: "on" },
+    table.append(el("tr", { className: mine ? "" : "inherited" }, first, ...rights.map(([key, label]) => el("td", { className: "on" },
       el("input", { type: "checkbox", checked: can.includes(key), "aria-label": `${label}: ${name}`, onchange: e => {
         // Senza vedere non si può fare altro, e chi può fare altro vede.
         const on = e.target.checked;
         save(key === "vedere" && !on ? [] : on ? [...can, key] : can.filter(c => c !== key), "Permessi salvati");
       } }))),
-      el("td", {}, mine ? el("button", { onclick: () => save(null, "Vale di nuovo la scelta più in alto") }, id ? "Come sopra" : "Azzera") : "")));
-    for (const f of state.folders.filter(f => f.parent === id)) row(f.id, f.name, depth + 1, can);
+      el("td", {}, mine ? el("button", { onclick: () => save(null, "Vale di nuovo la scelta più in alto") }, depth ? "Come sopra" : "Azzera") : "")));
+    for (const f of folders.filter(f => f.parent === id)) row(f.id, f.name, depth + 1, can);
   };
-  row("", "Tutte le connessioni", 0, []);
+  if (plugin) folders.filter(f => !f.parent).forEach(f => row(f.id, f.name, 0, []));
+  else row("", "Tutte le connessioni", 0, []);
   show(el("h2", {}, "Permessi"), el("p", { className: "hint" }, "Ogni cartella segue quella che la contiene (in grigio) finché non cambi qualcosa. I permessi di più gruppi si sommano; se ne dai a un utente, per lui valgono quelli al posto dei gruppi."),
-    el("p", {}, pick), el("div", { className: "wide" }, table),
-    el("p", { className: "hint" }, "Per collegarsi in RDP o SSH la password arriva comunque sul PC: togliere \"Leggere la password\" la nasconde nel programma, ma un esperto potrebbe recuperarla."));
+    el("p", { className: "row" }, pick, ...(state.plugins.length ? [subject] : [])), el("div", { className: "wide" }, table),
+    el("p", { className: "hint" }, plugin ? "I comandi riservati agli amministratori non compaiono qui: non si possono dare ad altri."
+      : "Per collegarsi in RDP o SSH la password arriva comunque sul PC: togliere \"Leggere la password\" la nasconde nel programma, ma un esperto potrebbe recuperarla."));
 }
 
 async function logPage() {

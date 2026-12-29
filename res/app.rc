@@ -31,10 +31,30 @@ BEGIN
   PUSHBUTTON "Annulla", IDCANCEL, 192, 112, 50, 15
 END
 
+120 DIALOGEX 0, 0, 260, 164
+STYLE DS_MODALFRAME | DS_CENTER | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION ""
+FONT 9, "Segoe UI"
+BEGIN
+  LTEXT "", 121, 8, 8, 244, 28
+  LTEXT "", 130, 8, 40, 98, 10
+  EDITTEXT 140, 108, 38, 144, 13, ES_AUTOHSCROLL
+  LTEXT "", 131, 8, 60, 98, 10
+  EDITTEXT 141, 108, 58, 144, 13, ES_AUTOHSCROLL
+  LTEXT "", 132, 8, 80, 98, 10
+  EDITTEXT 142, 108, 78, 144, 13, ES_AUTOHSCROLL
+  LTEXT "", 133, 8, 100, 98, 10
+  EDITTEXT 143, 108, 98, 144, 13, ES_AUTOHSCROLL
+  LTEXT "", 134, 8, 120, 98, 10
+  EDITTEXT 144, 108, 118, 144, 13, ES_AUTOHSCROLL
+  DEFPUSHBUTTON "OK", IDOK, 146, 142, 50, 15
+  PUSHBUTTON "Annulla", IDCANCEL, 202, 142, 50, 15
+END
+
 // La versione deve coincidere con Cargo.toml: lo controlla tests/compat.rs.
 1 VERSIONINFO
-FILEVERSION 0,9,0,0
-PRODUCTVERSION 0,9,0,0
+FILEVERSION 0,10,0,0
+PRODUCTVERSION 0,10,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -43,12 +63,12 @@ BEGIN
     BLOCK "041004B0"
     BEGIN
       VALUE "FileDescription", "imsRemoteBook - remote connection manager"
-      VALUE "FileVersion", "0.9.0"
+      VALUE "FileVersion", "0.10.0"
       VALUE "InternalName", "imsRemoteBook"
       VALUE "LegalCopyright", "Licenza GPL-2.0-or-later"
       VALUE "OriginalFilename", "imsRemoteBook.exe"
       VALUE "ProductName", "imsRemoteBook"
-      VALUE "ProductVersion", "0.9.0"
+      VALUE "ProductVersion", "0.10.0"
     END
   END
   BLOCK "VarFileInfo"

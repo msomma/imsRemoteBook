@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     net::IpAddr,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -11,13 +11,17 @@ use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use ims_remote_book::shared::Op;
+use ims_remote_book::{
+    branch::{Branch, Branches, Command},
+    shared::Op,
+};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::{
     model::{new_id, Admin, Data, User, MIN_PASSWORD},
+    plugins::{self, Host},
     vault::Vault,
 };
 
@@ -57,6 +61,7 @@ pub struct Server {
     hashing: Mutex<()>,
     failures: Mutex<HashMap<String, (u32, Instant)>>,
     dummy: String,
+    hosts: Vec<Host>,
 }
 
 type Answer = Result<Value, (u16, String)>;
@@ -76,7 +81,7 @@ fn parse<T: DeserializeOwned>(r: &Request) -> Result<T, (u16, String)> {
     serde_json::from_slice(&r.body).map_err(|e| bad(format!("Richiesta non valida: {e}")))
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -111,9 +116,84 @@ impl State {
 }
 
 impl Server {
-    pub fn new(vault: Vault, data: Data) -> Self {
+    pub fn new(vault: Vault, data: Data, hosts: Vec<Host>) -> Self {
         let state = Mutex::new(State { vault, data, sessions: HashMap::new() });
-        Self { state, hashing: Mutex::new(()), failures: Mutex::default(), dummy: hash("nessuno") }
+        Self { state, hashing: Mutex::new(()), failures: Mutex::default(), dummy: hash("nessuno"), hosts }
+    }
+
+    /// Avvia i plugin, ognuno con il suo thread.
+    pub fn start_plugins(self: &Arc<Self>) {
+        for n in 0..self.hosts.len() {
+            let me = self.clone();
+            std::thread::spawn(move || {
+                let host = &me.hosts[n];
+                let load = || lock(&me.state).data.plugins.get(&host.name).and_then(|k| k.store.clone());
+                host.keep(load, |user, text| {
+                    let s = lock(&me.state);
+                    let name = s.data.users.iter().find(|u| u.id == user).map_or("?", |u| u.name.as_str());
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                    if let Err(e) = s.vault.log(now, name, "-", &format!("esito: {text}")) {
+                        eprintln!("{e}");
+                    }
+                })
+            });
+        }
+    }
+
+    fn branches(&self, r: &Request, user: &User) -> Answer {
+        #[derive(Deserialize)]
+        struct Seen {
+            rev: String,
+            last: u64,
+        }
+        let q: Seen = parse(r)?;
+        let (mut all, mut news, mut last) = (Vec::new(), Vec::new(), 0);
+        for h in &self.hosts {
+            let (new, n) = h.news(&user.id, q.last);
+            news.extend(new);
+            last = last.max(n);
+            let Some(offer) = h.offer() else { continue };
+            let grants = lock(&self.state).data.plugins.get(&h.name).map_or(Vec::new(), |k| k.grants.clone());
+            let nodes = plugins::nodes(&offer, &grants, user);
+            if !nodes.is_empty() {
+                all.push(Branch { plugin: h.name.clone(), nodes });
+            }
+        }
+        let rev: String = Sha256::digest(json!(all).to_string()).iter().take(16).map(|b| format!("{b:02x}")).collect();
+        let branches = (rev != q.rev).then_some(all);
+        Ok(json!(Branches { rev, branches, news, last }))
+    }
+
+    fn command(&self, r: &Request) -> Answer {
+        let c: Command = parse(r)?;
+        let refuse = |e: String| (409, e);
+        let host = self.hosts.iter().find(|h| h.name == c.plugin).ok_or((404, "Il plugin non c'è".to_owned()))?;
+        let _turn = lock(&host.turn);
+        // Dopo l'attesa: intanto utente e permessi possono essere cambiati.
+        let (user, grants) = {
+            let mut s = lock(&self.state);
+            (s.user(&r.token)?, s.data.plugins.get(&c.plugin).map_or(Vec::new(), |k| k.grants.clone()))
+        };
+        let offer = host.offer().ok_or((409, "Il plugin non è in funzione".to_owned()))?;
+        plugins::check(&offer, &grants, &user, &c).map_err(refuse)?;
+        let answer = host.run(&user.id, &c).map_err(refuse)?;
+        let mut s = lock(&self.state);
+        if let Some(store) = answer.save {
+            let kept = s.change(|d| {
+                d.plugins.entry(c.plugin.clone()).or_default().store = Some(store);
+                Ok(())
+            });
+            if let Err(e) = kept {
+                // Il plugin deve tornare a ciò che è davvero conservato.
+                drop(s);
+                host.stop();
+                return Err(e);
+            }
+        }
+        if !answer.said.is_empty() {
+            s.log(&user.name, r, &answer.said)?;
+        }
+        Ok(json!(answer.outcome))
     }
 
     fn verify(&self, hash: &str, password: &str) -> bool {
@@ -210,6 +290,8 @@ impl Server {
                 return Ok(json!({}));
             }
             _ if user.must_change => return Err((428, "Prima devi cambiare la password".into())),
+            (true, "/api/branches") => return self.branches(r, &user),
+            (true, "/api/command") => return self.command(r),
             _ => {}
         }
         let mut s = lock(&self.state);
@@ -251,13 +333,20 @@ impl Server {
             (false, "/api/admin/state") => {
                 let users: Vec<Value> = s.data.users.iter().map(|u| json!({ "id": u.id, "name": u.name, "admin": u.admin, "disabled": u.disabled, "groups": u.groups })).collect();
                 let folders: Vec<Value> = s.data.tree(&user).items.iter().filter(|i| i.folder).map(|i| json!({ "id": i.id, "parent": i.parent, "name": i.attrs.get("Name") })).collect();
-                Ok(json!({ "users": users, "groups": s.data.groups, "grants": s.data.grants, "folders": folders }))
+                let offers = self.hosts.iter().filter_map(|h| Some((&h.name, h.offer()?)));
+                let plugins: Vec<Value> = offers.map(|(name, o)| {
+                    let areas: Vec<Value> = o.nodes.iter().filter(|n| n.area).map(|n| json!({ "id": n.id, "parent": n.parent, "name": n.text })).collect();
+                    let title = o.nodes.first().map_or(name, |n| &n.text);
+                    json!({ "name": name, "title": title, "rights": o.rights, "folders": areas, "grants": s.data.plugins.get(name).map_or(&[][..], |k| &k.grants) })
+                }).collect();
+                Ok(json!({ "users": users, "groups": s.data.groups, "grants": s.data.grants, "folders": folders, "plugins": plugins }))
             }
             (false, "/api/admin/log") => Ok(json!(s.vault.read_log(500))),
             (true, "/api/admin/do") => {
                 let op: Admin = parse(r)?;
                 let _one = lock(&self.hashing);
-                let (said, close) = s.change(|d| d.admin(op, hash))?;
+                let offers: Vec<_> = self.hosts.iter().filter_map(|h| Some((h.name.clone(), h.offer()?))).collect();
+                let (said, close) = s.change(|d| d.admin(op, &offers, hash))?;
                 if let Some(id) = close {
                     s.sessions.retain(|_, x| x.user != id);
                 }

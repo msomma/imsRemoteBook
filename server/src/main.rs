@@ -3,6 +3,7 @@
 mod api;
 mod model;
 mod net;
+mod plugins;
 mod vault;
 
 use std::{
@@ -105,7 +106,7 @@ fn set_password(vault: &Vault, data: &mut Data, name: &str) -> Result<String, St
         None if data.users.is_empty() => model::User { name: name.into(), admin: true, ..Default::default() },
         None => return Err(format!("Non c'è nessun utente \"{name}\"")),
     };
-    data.admin(Admin::SaveUser { id: u.id, name: u.name, admin: u.admin, disabled: false, groups: u.groups, password: password.clone() }, api::hash)?;
+    data.admin(Admin::SaveUser { id: u.id, name: u.name, admin: u.admin, disabled: false, groups: u.groups, password: password.clone() }, &[], api::hash)?;
     vault.save(data)?;
     Ok(password)
 }
@@ -128,7 +129,12 @@ fn run() -> Result<(), String> {
     println!("In ascolto su {}:{}\nGestione utenti e permessi: https://localhost:{}/", o.address, o.port, o.port);
     println!("Impronta del certificato (deve coincidere con quella mostrata dal programma):\n  {print}");
     println!("Dati:   {}\nChiavi: {}\nConserva una copia delle chiavi in un altro posto: senza, i dati non si leggono più.", o.data.display(), o.keys.display());
-    net::run(listener, tls, api::Server::new(vault, data));
+    let dir = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("plugin-server"))).unwrap_or_default();
+    let hosts = plugins::find(&dir);
+    hosts.iter().for_each(|h| println!("Plugin: {}", h.name));
+    let server = Arc::new(api::Server::new(vault, data, hosts));
+    server.start_plugins();
+    net::run(listener, tls, server);
     Ok(())
 }
 

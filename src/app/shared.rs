@@ -122,6 +122,7 @@ impl App {
     }
 
     fn shared_connect(&self) {
+        self.branches_clear();
         let mut s = self.shared.borrow_mut();
         s.remote = Some(Remote::start(s.login.clone()));
         (s.online, s.sent, s.next, s.rev) = (false, None, None, 0);
@@ -135,6 +136,7 @@ impl App {
             (s.remote, s.online, s.sent, s.next) = (None, false, None, None);
             s.waiting.clear();
         }
+        self.branches_clear();
         self.shared_show();
     }
 
@@ -196,6 +198,7 @@ impl App {
             s.shared_cert.clear();
         }
         *self.shared.borrow_mut() = Shared::default();
+        self.branches_clear();
         self.save_settings();
         self.shared_show();
     }
@@ -225,7 +228,7 @@ impl App {
         self.report(win::open_url(&format!("https://{}:{}/", l.host, l.port)).map(|_| "Gestione aperta nel browser: l'avviso sul certificato è normale, il server se l'è fatto da sé".into()).map_err(|e| e.to_string()));
     }
 
-    fn shared_send(&self, job: Job) {
+    pub(super) fn shared_send(&self, job: Job) {
         if let Some(r) = &self.shared.borrow().remote {
             r.send(job);
         }
@@ -408,6 +411,7 @@ impl App {
     // ---- Risposte del server -------------------------------------------------------------------------
 
     pub(super) fn shared_tick(&self) {
+        self.branches_tick();
         // Un avviso aperto fa girare i messaggi: le risposte aspettano che si chiuda.
         let hold = send(self.tree, TVM_GETEDITCONTROL, 0, 0) != 0 || self.editor.borrow().is_some() || matches!(self.drag.get(), Drag::Node(_) | Drag::Extra(_));
         if hold || self.shared_busy.replace(true) {
@@ -488,6 +492,8 @@ impl App {
                 self.shared_refresh();
             }
             Reply::Cert(seen) => self.shared_cert(seen),
+            Reply::Branches(r) => self.branches_reply(r),
+            Reply::Command(c, r) => self.branch_done(c, *r),
         }
     }
 

@@ -29,6 +29,8 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
 
 - `src/shared.rs`: ciò che programma e server si scambiano, e i nodi condivisi dentro il `Book` (non vanno nel file).
   `src/app/shared.rs` è il ramo "Connessioni condivise", `src/remote.rs` le richieste HTTPS.
+- `src/branch.rs`: il dialogo fra server e suoi plugin (cartella `plugin-server`) e ciò che ne arriva al programma, che
+  lo mostra con `src/app/branches.rs`. Per ogni comando il plugin dice il permesso; a controllarlo è `server/src/plugins.rs`.
 - `server/`: `imsRemoteBook-server`. `model` (utenti, permessi e operazioni, puro e con test), `api` (sessioni e
   richieste), `net` (HTTPS), `vault` (file cifrati), `web/` (pagina di gestione).
 
