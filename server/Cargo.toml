@@ -1,0 +1,25 @@
+[package]
+name = "ims-remote-book-server"
+version = "0.9.0"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/msomma/imsRemoteBook"
+edition = "2021"
+description = "Shared connections and passwords for imsRemoteBook, with users and permissions"
+publish = false
+
+[[bin]]
+name = "imsRemoteBook-server"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+argon2 = "0.5"
+base64 = "0.22"
+getrandom = "0.3"
+httparse = "1"
+ims-remote-book = { path = ".." }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

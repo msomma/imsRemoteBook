@@ -11,6 +11,8 @@ mod plugin;
 #[cfg(windows)]
 mod rdp;
 #[cfg(windows)]
+mod remote;
+#[cfg(windows)]
 mod rustdesk;
 #[cfg(windows)]
 mod session;

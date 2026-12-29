@@ -121,6 +121,27 @@ pub fn protect_for_rdp(password: &str) -> Result<String> {
     }
 }
 
+/// Una password che solo questo utente di Windows, su questo computer, può rileggere.
+pub fn protect(password: &str) -> Result<String> {
+    protect_for_rdp(password)
+}
+
+pub fn unprotect(hex: &str) -> Option<String> {
+    let mut data = (0..hex.len() / 2).map(|n| u8::from_str_radix(hex.get(n * 2..n * 2 + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()?;
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_mut_ptr() };
+    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    // SAFETY: come sopra.
+    unsafe {
+        if data.is_empty() || CryptUnprotectData(&input, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) == 0 {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize);
+        let text: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        LocalFree(out.pbData as _);
+        String::from_utf16(&text).ok()
+    }
+}
+
 // ---- Pipe per la password di PuTTY ----------------------------------------------------------
 
 pub struct SecretPipe {

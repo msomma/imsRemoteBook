@@ -15,6 +15,13 @@ pub struct Settings {
     /// true: apre un file .rdp con le opzioni della connessione, invece di `mstsc /v:`.
     pub rdp_file: bool,
     /// Barra laterale: nascosta, a destra, larghezza e altezza della configurazione (a 96 dpi).
+    /// Il server condiviso: `nome` o `nome:porta`, vuoto se non si usa.
+    pub shared_host: String,
+    pub shared_user: String,
+    /// Impronta del certificato accettata.
+    pub shared_cert: String,
+    /// Password protetta da Windows per questo utente, vuota se non va ricordata.
+    pub shared_password: String,
     pub bar_hidden: bool,
     pub bar_right: bool,
     pub bar_width: i32,
@@ -23,7 +30,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { book: None, putty: None, winscp: None, rustdesk: None, check: CheckMode::Auto, check_every: 0, rdp_file: false, bar_hidden: false, bar_right: false, bar_width: 370, config_height: 330 }
+        Self { book: None, putty: None, winscp: None, rustdesk: None, check: CheckMode::Auto, check_every: 0, rdp_file: false, shared_host: String::new(), shared_user: String::new(), shared_cert: String::new(), shared_password: String::new(), bar_hidden: false, bar_right: false, bar_width: 370, config_height: 330 }
     }
 }
 
@@ -60,6 +67,10 @@ impl Settings {
                 "rustdesk" => s.rustdesk = Some(v.into()),
                 "controlla_server" => s.check = CheckMode::parse(v).unwrap_or(if v == "false" { CheckMode::Off } else { CheckMode::Auto }),
                 "controlla_minuti" => s.check_every = v.parse().unwrap_or(0),
+                "condiviso_server" => s.shared_host = v.into(),
+                "condiviso_utente" => s.shared_user = v.into(),
+                "condiviso_certificato" => s.shared_cert = v.into(),
+                "condiviso_password" => s.shared_password = v.into(),
                 "rdp_file" => s.rdp_file = v == "true",
                 "barra_nascosta" => s.bar_hidden = v == "true",
                 "barra_a_destra" => s.bar_right = v == "true",
@@ -82,6 +93,12 @@ impl Settings {
             if p.is_some() {
                 text += &format!("{k}={}\n", show(p));
             }
+        }
+        if !self.shared_host.is_empty() {
+            text += &format!(
+                "condiviso_server={}\ncondiviso_utente={}\ncondiviso_certificato={}\ncondiviso_password={}\n",
+                self.shared_host, self.shared_user, self.shared_cert, self.shared_password
+            );
         }
         std::fs::create_dir_all(path.parent().unwrap())?;
         std::fs::write(path, text)

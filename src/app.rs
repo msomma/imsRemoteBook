@@ -3,6 +3,8 @@
 //! Regola per i RefCell: SendMessage richiama subito `wndproc`, quindi nessun prestito deve
 //! restare aperto mentre si parla con una finestra.
 
+mod shared;
+
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
@@ -18,6 +20,7 @@ use ims_remote_book::{
     plan::{self, CheckMode, Kind},
     props::{self, Edit, Prop, PROPS, SSH_KEY},
     storage,
+    shared::{DELETE as MAY_DELETE, EDIT as MAY_EDIT},
     tree::{self, Message, Node},
 };
 use windows_sys::Win32::{
@@ -35,6 +38,8 @@ use crate::{
     table::{self, Line, Table},
     win::{self, wide},
 };
+
+use shared::{After, Shared};
 
 // Stili dei controlli STATIC.
 const SS_CENTER: u32 = 1;
@@ -104,6 +109,12 @@ const CHECK_HOST: u16 = 52;
 const BAR_HIDE: u16 = 44;
 const BAR_SIDE: u16 = 45;
 const INHERIT: u16 = 43;
+const SHARED_IN: u16 = 80;
+const SHARED_OUT: u16 = 81;
+const SHARED_REFRESH: u16 = 82;
+const SHARED_PASSWORD: u16 = 83;
+const SHARED_ADMIN: u16 = 84;
+const SHARE_ALL: u16 = 85;
 const ID_SEARCH: u16 = 100;
 const ID_EDITOR: u16 = 101;
 
@@ -211,6 +222,12 @@ struct App {
     slots: RefCell<Vec<Slot>>,
     /// Il nodo di un plugin scelto nell'albero; vale solo se `current` è vuoto.
     extra: Cell<Option<usize>>,
+    shared: RefCell<Shared>,
+    shared_busy: Cell<bool>,
+    /// Il nodo condiviso di cui il server ha appena mandato le password.
+    granted: Cell<Option<usize>>,
+    /// Le connessioni del file come sono state lette o salvate l'ultima volta.
+    saved: RefCell<String>,
     /// Stiamo cambiando noi l'albero: ignora le sue notifiche.
     building: Cell<bool>,
     rows: RefCell<Vec<Row>>,
@@ -351,6 +368,7 @@ pub fn run() {
                 app.status("Apri un file confCons.xml dal menu File");
             }
         }
+        app.shared_begin();
         let (plugins, bad) = plugin::start_all(main);
         *app.plugins.borrow_mut() = plugins;
         if !bad.is_empty() {
@@ -386,7 +404,8 @@ fn menu() -> HMENU {
         ]),
         ("S&trumenti", &[
             (CHECK_NOW, "Controlla &adesso quali server rispondono\tF5"), (0, ""),
-            (PICK_PUTTY, "Scegli &PuTTY..."), (PICK_WINSCP, "Scegli &WinSCP..."), (PICK_RUSTDESK, "Scegli &RustDesk..."), (RDP_FILE, "Finestra separata: usa le &opzioni della connessione (.rdp)")]),
+            (PICK_PUTTY, "Scegli &PuTTY..."), (PICK_WINSCP, "Scegli &WinSCP..."), (PICK_RUSTDESK, "Scegli &RustDesk..."), (RDP_FILE, "Finestra separata: usa le &opzioni della connessione (.rdp)"),
+            (0, ""), (SHARED_IN, "&Server condiviso...")]),
         ("&Aiuto", &[(ABOUT, "&Informazioni")]),
     ];
     // SAFETY: menu creati e collegati qui; la finestra ne diventa proprietaria.
@@ -491,6 +510,10 @@ impl App {
             plugins: RefCell::default(),
             slots: RefCell::default(),
             extra: Cell::new(None),
+            shared: RefCell::default(),
+            shared_busy: Cell::default(),
+            granted: Cell::default(),
+            saved: RefCell::default(),
             building: Cell::default(),
             rows: RefCell::default(),
             collapsed: RefCell::default(),
@@ -721,6 +744,9 @@ impl App {
         if !self.may_discard() {
             return;
         }
+        if self.shared_sending() {
+            return self.status("Le modifiche alle connessioni condivise stanno ancora partendo: riprova fra un momento");
+        }
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) => return self.report(Err(format!("Non riesco a leggere {}: {e}", path.display()))),
@@ -728,7 +754,7 @@ impl App {
         let mut parsed = Book::parse(&text, None);
         let mut label = "Password del file di connessioni:";
         while matches!(parsed, Err(Error::WrongPassword)) {
-            let Some(password) = ask_password(self.main, label) else {
+            let Some(password) = ask_password(self.main, "File protetto", label) else {
                 return self.status("Apertura annullata");
             };
             parsed = Book::parse(&text, Some(&password));
@@ -738,6 +764,7 @@ impl App {
             Ok(b) => b,
             Err(e) => return self.report(Err(e.to_string())),
         };
+        self.shared_fill(&mut book);
         // Le schede aperte seguono la loro connessione tramite l'Id, che resta nel file.
         let ids: HashMap<String, usize> = book.order().into_iter().map(|i| (book.get(i, "Id").to_owned(), i)).collect();
         let orphans: Vec<usize> = {
@@ -760,8 +787,9 @@ impl App {
         if let Some(r) = book.roots.first().copied().filter(|_| book.roots.len() == 1) {
             book.nodes[r].expanded = true;
         }
-        let total = book.order().iter().filter(|i| !book.nodes[**i].is_folder).count();
+        let total = book.order().iter().filter(|i| !book.nodes[**i].is_folder && !book.is_shared(**i)).count();
         let note = if book.default_key { " - attenzione: il file non ha una password propria" } else { "" };
+        *self.saved.borrow_mut() = book.local_state();
         *self.book.borrow_mut() = Some(book);
         *self.on_disk.borrow_mut() = text;
         *self.path.borrow_mut() = Some(path.clone());
@@ -791,7 +819,9 @@ impl App {
 
     fn save(&self) -> bool {
         self.end_edit(true);
-        let Some(path) = self.path.borrow().clone() else { return false };
+        let known = self.path.borrow().clone();
+        let picked = || rfd::FileDialog::new().set_title("Dove salvare le connessioni").add_filter("Connessioni", &["xml"]).set_file_name("confCons.xml").save_file();
+        let Some(path) = known.or_else(|| self.book.borrow().is_some().then(picked).flatten()) else { return false };
         let changed = std::fs::read_to_string(&path).is_ok_and(|now| now != *self.on_disk.borrow());
         if changed {
             let q = "Il file è stato modificato da un altro programma (forse mRemoteNG) dopo che l'hai aperto.\n\nVuoi sovrascriverlo con la tua versione? La versione attuale resterà nella copia di sicurezza.";
@@ -805,6 +835,13 @@ impl App {
             return false;
         }
         *self.on_disk.borrow_mut() = xml;
+        let local = self.book.borrow().as_ref().map(Book::local_state).unwrap_or_default();
+        *self.saved.borrow_mut() = local;
+        if self.path.borrow().is_none() {
+            *self.path.borrow_mut() = Some(path.clone());
+            self.settings.borrow_mut().book = Some(path);
+            self.save_settings();
+        }
         self.set_dirty(false);
         self.status("Salvato (la versione precedente è nella copia .bak accanto al file)");
         true
@@ -833,11 +870,11 @@ impl App {
         let query = text_of(self.search);
         let filtered = !query.trim().is_empty();
         let live: HashSet<usize> = self.sessions.borrow().iter().filter_map(|s| s.node).collect();
-        let (root_name, list) = {
+        let (root_name, list, shared) = {
             let book = self.book.borrow();
             let Some(b) = book.as_ref() else {
                 drop(book);
-                return self.build_tree(None, Vec::new(), &query);
+                return self.build_tree(None, Vec::new(), None, &query);
             };
             let shown = if filtered { b.search(&query) } else { b.order() };
             let items: Vec<Item> = shown
@@ -852,9 +889,9 @@ impl App {
                     dot: self.dot(b, i),
                 })
                 .collect();
-            (wide(&b.name), items)
+            (wide(&b.name), items, b.shared)
         };
-        self.build_tree(Some(root_name), list, &query);
+        self.build_tree(Some(root_name), list, shared, &query);
     }
 
     fn insert_item(&self, parent: HTREEITEM, text: &[u16], image: i32, param: isize, bold: bool, dot: u32) -> HTREEITEM {
@@ -877,7 +914,7 @@ impl App {
         send(self.tree, TVM_INSERTITEMW, 0, &t as *const _ as isize)
     }
 
-    fn build_tree(&self, root_name: Option<Vec<u16>>, list: Vec<Item>, query: &str) {
+    fn build_tree(&self, root_name: Option<Vec<u16>>, list: Vec<Item>, shared: Option<usize>, query: &str) {
         self.building.set(true);
         send(self.tree, WM_SETREDRAW, 0, 0);
         send(self.tree, TVM_DELETEITEM, 0, TVI_ROOT);
@@ -885,7 +922,9 @@ impl App {
         let root = root_name.map_or(0, |name| self.insert_item(TVI_ROOT, &name, 0, ROOT, false, 0));
         let mut map = HashMap::new();
         for it in &list {
-            let parent = it.parent.and_then(|p| map.get(&p).copied()).unwrap_or(root);
+            // Il ramo condiviso sta accanto al file, non dentro.
+            let top = if shared == Some(it.node) { TVI_ROOT } else { root };
+            let parent = it.parent.and_then(|p| map.get(&p).copied()).unwrap_or(top);
             map.insert(it.node, self.insert_item(parent, &it.text, it.image, it.node as isize, it.bold, it.dot));
         }
         expand(root);
@@ -1398,7 +1437,7 @@ impl App {
                 let n = self.extra_node(slot).filter(|n| same && (n.is('f') || n.is('m')))?;
                 (n.is('f'), !n.is('m'))
             }
-            None if !extra => (target >= 0 && self.book.borrow().as_ref().is_some_and(|b| b.nodes[target as usize].is_folder), target == ROOT),
+            None if !extra => (target >= 0 && self.book.borrow().as_ref().is_some_and(|b| b.nodes[target as usize].is_folder), target == ROOT || self.is_shared_root(target as usize)),
             _ => return None,
         };
         // SAFETY: il messaggio vuole la voce all'inizio del rettangolo che riempie.
@@ -1443,6 +1482,22 @@ impl App {
 
     fn drop_node(&self, node: usize) {
         let Some((_, target, place)) = self.drop_place().filter(|d| d.1 >= ROOT) else { return };
+        let to = usize::try_from(target).ok().filter(|t| self.is_shared(*t));
+        match (self.is_shared(node), to) {
+            (true, None) => return self.status("Le connessioni condivise restano sul server: non si spostano nel tuo file"),
+            (false, Some(t)) => return self.share_node(node, t, place),
+            _ => {}
+        }
+        if let Some(t) = to {
+            let (from, into) = {
+                let b = self.book.borrow();
+                let Some(b) = b.as_ref() else { return };
+                (b.nodes[node].parent, if place == Place::Inside { Some(t) } else { b.nodes[t].parent })
+            };
+            if into.is_none_or(|i| !self.allowed(i, MAY_EDIT)) || (from != into && !self.allowed(node, MAY_DELETE)) {
+                return;
+            }
+        }
         let moved = {
             let mut book = self.book.borrow_mut();
             let Some(b) = book.as_mut() else { return };
@@ -1459,7 +1514,7 @@ impl App {
             }
         };
         if moved {
-            self.set_dirty(true);
+            self.changed();
             self.fill_tree();
             self.fill_props();
         }
@@ -1470,7 +1525,7 @@ impl App {
     fn fill_props(&self) {
         let mut cells: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
         let mut rows = Vec::new();
-        if let (Some(b), Some(i)) = (self.book.borrow().as_ref(), self.current.get()) {
+        if let (Some(b), Some(i)) = (self.book.borrow().as_ref(), self.current.get().filter(|c| !self.is_shared_root(*c))) {
             let collapsed = self.collapsed.borrow();
             let mut category = "";
             for p in PROPS.iter().filter(|p| p.applies(b, i)) {
@@ -1571,10 +1626,23 @@ impl App {
             Row::Category(c) => Row::Category(c),
             Row::Fixed => Row::Fixed,
         }) else { return };
+        if !self.allowed(node, MAY_EDIT) {
+            return;
+        }
+        let password = matches!(prop.edit, Edit::Password);
+        // Chi non può leggerla può comunque scriverne una nuova.
+        let blind = password && self.is_shared(node) && self.shared_off(node).contains(&COPY_PASSWORD);
+        if password && !blind && self.wait_secret(node, true, After::Edit(row)) {
+            return;
+        }
         let value = {
             let b = self.book.borrow();
             let Some(b) = b.as_ref() else { return };
             match prop.edit {
+                Edit::Password if blind => {
+                    self.status("Non puoi leggere la password attuale: scrivine una nuova o lascia vuoto");
+                    String::new()
+                }
                 Edit::Password => match b.password(node) {
                     Ok(p) => p,
                     Err(e) => {
@@ -1646,13 +1714,17 @@ impl App {
         };
         // SAFETY: finestra creata da begin_edit.
         unsafe { DestroyWindow(ed.hwnd) };
-        if !keep {
-            return;
+        if keep {
+            self.apply(ed.node, ed.prop, &value);
         }
-        self.apply(ed.node, ed.prop, &value);
+        self.drop_secret(ed.node);
     }
 
     fn apply(&self, node: usize, prop: &Prop, value: &str) {
+        let unread = matches!(prop.edit, Edit::Password) && value.is_empty() && self.is_shared(node) && self.book.borrow().as_ref().is_some_and(|b| b.password(node).is_err());
+        if unread || !self.allowed(node, MAY_EDIT) {
+            return;
+        }
         let r = match self.book.borrow_mut().as_mut() {
             Some(b) => props::apply(b, node, prop, value),
             None => return,
@@ -1660,7 +1732,7 @@ impl App {
         match r {
             Ok(false) => {}
             Ok(true) => {
-                self.set_dirty(true);
+                self.changed();
                 self.update_item(node);
                 self.fill_props();
                 if matches!(prop.key, "Hostname" | "Port" | "Protocol") {
@@ -1697,6 +1769,9 @@ impl App {
 
     fn inherit_all(&self) {
         let (Some(prop), Some(node)) = (self.selected_prop(), self.current.get()) else { return };
+        if !self.allowed(node, MAY_EDIT) {
+            return;
+        }
         let name = self.book.borrow().as_ref().map_or(String::new(), |b| b.get(node, "Name").to_owned());
         let what = prop.inherited_label();
         let q = format!("Tutto il contenuto della cartella \"{name}\" userà il valore della cartella per: {what}.\n\nContinuare?");
@@ -1704,7 +1779,7 @@ impl App {
             return;
         }
         let count = self.book.borrow_mut().as_mut().map_or(0, |b| props::inherit_all(b, node, prop));
-        self.set_dirty(true);
+        self.changed();
         self.fill_tree();
         self.status(&format!("{count} connessioni ora ereditano: {what}"));
     }
@@ -1730,11 +1805,14 @@ impl App {
             Some(Row::Prop(p)) => p.attr(),
             _ => return,
         };
+        if self.current.get().is_some_and(|c| !self.allowed(c, MAY_EDIT)) {
+            return;
+        }
         if let (Some(b), Some(i)) = (self.book.borrow_mut().as_mut(), self.current.get()) {
             let on = b.inherits(i, key);
             b.set_inherit(i, key, !on);
         }
-        self.set_dirty(true);
+        self.changed();
         self.fill_props();
     }
 
@@ -1747,7 +1825,7 @@ impl App {
             }
             // Nome e host sono propri di ogni connessione; il controllo segue già la cartella.
             if !matches!(p.key, "Name" | "Hostname" | plan::CHECK) {
-                if b.nodes[i].parent.is_some() {
+                if b.nodes[i].parent.is_some() && b.nodes[i].parent != b.shared {
                     entries.push((INHERIT, "Eredita dalla cartella"));
                     on = b.inherits(i, p.attr());
                 }
@@ -1808,6 +1886,9 @@ impl App {
     /// Avvia (o riavvia) la sessione della scheda `n`.
     fn reconnect(&self, n: usize) {
         let Some((Some(node), pane, title)) = self.sessions.borrow().get(n).map(|s| (s.node, s.pane, s.title.clone())) else { return };
+        if self.wait_secret(node, false, After::Reconnect(pane)) {
+            return;
+        }
         let old = std::mem::replace(&mut self.sessions.borrow_mut()[n].content, Content::Ended("Connessione in corso...".into()));
         if let Content::Rdp(r) = &old {
             // SAFETY: finestra nostra.
@@ -1897,8 +1978,22 @@ impl App {
         self.book.borrow().as_ref().is_some_and(|b| !b.nodes[node].is_folder && plan::kind_of(b, node) == Some(Kind::Rdp))
     }
 
+    fn transfer(&self, node: usize) {
+        if self.wait_secret(node, false, After::Transfer) {
+            return;
+        }
+        let r = match self.book.borrow().as_ref() {
+            Some(b) => launch::transfer(b, node, &self.settings.borrow()),
+            None => return,
+        };
+        self.report(r);
+    }
+
     fn connect_window(&self, node: usize, all_monitors: bool) {
         self.end_edit(true);
+        if self.wait_secret(node, false, After::Window(all_monitors)) {
+            return;
+        }
         let r = {
             let (book, settings) = (self.book.borrow(), self.settings.borrow());
             let Some(b) = book.as_ref() else { return };
@@ -2031,6 +2126,7 @@ impl App {
             self.close_tab(n);
         }
         self.plugins_tick();
+        self.shared_tick();
         self.check_tick();
         let left = self.repaint.get();
         self.repaint.set(left.saturating_sub(1));
@@ -2136,7 +2232,31 @@ impl App {
         }
     }
 
+    fn shared_menu(&self) {
+        let end = [(0, ""), (SHARED_OUT, "Togli le connessioni condivise...")];
+        let mut all = if self.shared_online() {
+            vec![
+                (NEW, "Nuova connessione"), (NEW_FOLDER, "Nuova cartella"), (SORT, "Ordina per nome, A-Z"), (SORT_DOWN, "Ordina per nome, Z-A"),
+                (SHARE_ALL, "Copia qui tutte le connessioni del mio file..."), (0, ""), (SHARED_REFRESH, "Aggiorna"), (SHARED_PASSWORD, "Cambia la mia password..."),
+            ]
+        } else {
+            vec![(SHARED_IN, "Entra...")]
+        };
+        if self.shared_online() && self.shared_is_admin() {
+            all.push((SHARED_ADMIN, "Gestione utenti e permessi"));
+        }
+        all.extend(end);
+        let mut off = self.current.get().map_or(Vec::new(), |c| self.shared_off(c));
+        if off.contains(&NEW) {
+            off.push(SHARE_ALL);
+        }
+        self.track(&all, &off, 0, None);
+    }
+
     fn tree_menu(&self) {
+        if self.current.get().is_some_and(|c| self.is_shared_root(c)) {
+            return self.shared_menu();
+        }
         // Il controllo non si propone dove non c'è nulla da controllare: (voce scelta, controllabile).
         let general = self.settings.borrow().check;
         let check = match (self.book.borrow().as_ref(), self.current.get()) {
@@ -2170,12 +2290,13 @@ impl App {
             if ssh && key {
                 all.push((COPY_AUTHORIZE, "Copia comando per autorizzare la chiave"));
             }
-            self.track(&all, &[], 0, check);
+            let off = self.current.get().map_or(Vec::new(), |c| self.shared_off(c));
+            self.track(&all, &off, 0, check);
         } else {
             let mut all = edit.to_vec();
             all.extend(order);
-            let off: &[u16] = if self.current.get().is_none() { &[DUPLICATE, RENAME, DELETE, MOVE_UP, MOVE_DOWN] } else { &[] };
-            self.track(&all, off, 0, check);
+            let off = self.current.get().map_or(vec![DUPLICATE, RENAME, DELETE, MOVE_UP, MOVE_DOWN], |c| self.shared_off(c));
+            self.track(&all, &off, 0, check);
         }
     }
 
@@ -2212,17 +2333,20 @@ impl App {
 
     fn insert_node(&self, make: impl FnOnce(&mut Book, Option<usize>) -> usize) {
         self.end_edit(true);
+        let folder = self.book.borrow().as_ref().and_then(|b| self.current.get().and_then(|c| if b.nodes[c].is_folder { Some(c) } else { b.nodes[c].parent }));
+        if folder.is_some_and(|f| !self.allowed(f, MAY_EDIT)) {
+            return;
+        }
         let node = {
             let mut book = self.book.borrow_mut();
             let Some(b) = book.as_mut() else { return self.status("Apri prima un file di connessioni") };
-            let folder = self.current.get().and_then(|c| if b.nodes[c].is_folder { Some(c) } else { b.nodes[c].parent });
             if let Some(f) = folder {
                 b.nodes[f].expanded = true;
             }
             make(b, folder)
         };
         self.current.set(Some(node));
-        self.set_dirty(true);
+        self.changed();
         if self.is_filtered() {
             set_text(self.search, ""); // la notifica ricostruisce l'albero
         } else {
@@ -2246,7 +2370,10 @@ impl App {
         if let Some((slot, _)) = self.chosen_extra() {
             return self.tell(slot, "delete", &[]);
         }
-        let Some(node) = self.current.get() else { return };
+        let Some(node) = self.current.get().filter(|c| !self.is_shared_root(*c)) else { return };
+        if !self.allowed(node, MAY_DELETE) {
+            return;
+        }
         let question = {
             let b = self.book.borrow();
             let Some(b) = b.as_ref() else { return };
@@ -2273,7 +2400,7 @@ impl App {
             b.nodes[node].parent
         };
         self.current.set(parent);
-        self.set_dirty(true);
+        self.changed();
         self.fill_tree();
         self.fill_props();
     }
@@ -2290,6 +2417,11 @@ impl App {
     }
 
     fn copy(&self, key: &str) {
+        if let Some(c) = self.current.get().filter(|_| key == "Password") {
+            if self.wait_secret(c, true, After::Copy) {
+                return;
+            }
+        }
         let value = match (self.book.borrow().as_ref(), self.current.get()) {
             (Some(b), Some(i)) if key == "Password" => b.password(i).map_err(|e| e.to_string()),
             (Some(b), Some(i)) => Ok(b.get(i, key).to_owned()),
@@ -2380,7 +2512,7 @@ impl App {
             NEW => self.insert_node(|b, f| b.add(f, false)),
             NEW_FOLDER => self.insert_node(|b, f| b.add(f, true)),
             DUPLICATE => {
-                if let Some(c) = current {
+                if let Some(c) = current.filter(|c| !self.is_shared_root(*c)) {
                     self.insert_node(|b, _| b.duplicate(c));
                 }
             }
@@ -2388,6 +2520,9 @@ impl App {
             DELETE => self.delete(),
             SORT | SORT_DOWN | SORT_ALL => {
                 self.end_edit(true);
+                if id != SORT_ALL && current.is_some_and(|c| !self.allowed(c, MAY_EDIT)) {
+                    return;
+                }
                 let descending = id == SORT_DOWN || (id == SORT_ALL && self.sorted.get());
                 if id == SORT_ALL {
                     self.sorted.set(!descending);
@@ -2399,7 +2534,7 @@ impl App {
                     let folder = current.filter(|_| id != SORT_ALL).and_then(|c| if b.nodes[c].is_folder { Some(c) } else { b.nodes[c].parent });
                     b.sort(folder, descending);
                 }
-                self.set_dirty(true);
+                self.changed();
                 self.fill_tree();
             }
             MOVE_UP | MOVE_DOWN => {
@@ -2407,12 +2542,15 @@ impl App {
                 if self.is_filtered() {
                     return self.status("Per spostare le voci svuota prima la ricerca");
                 }
+                if current.is_some_and(|c| !self.allowed(c, MAY_EDIT)) {
+                    return;
+                }
                 let moved = match (self.book.borrow_mut().as_mut(), current) {
                     (Some(b), Some(c)) => b.shift(c, id == MOVE_UP),
                     _ => false,
                 };
                 if moved {
-                    self.set_dirty(true);
+                    self.changed();
                     self.fill_tree();
                 }
             }
@@ -2431,12 +2569,18 @@ impl App {
             COPY_AUTHORIZE => self.copy_authorize(),
             TRANSFER => {
                 self.end_edit(true);
-                let r = match (self.book.borrow().as_ref(), current) {
-                    (Some(b), Some(c)) if !b.nodes[c].is_folder => launch::transfer(b, c, &self.settings.borrow()),
-                    _ => Err("Scegli prima una connessione SSH o RustDesk".into()),
-                };
-                self.report(r);
+                let node = current.filter(|c| self.book.borrow().as_ref().is_some_and(|b| !b.nodes[*c].is_folder));
+                match node {
+                    Some(c) => self.transfer(c),
+                    None => self.report(Err("Scegli prima una connessione SSH o RustDesk".into())),
+                }
             }
+            SHARED_IN => self.shared_login(""),
+            SHARED_OUT => self.shared_out(),
+            SHARED_REFRESH => self.shared_refresh(),
+            SHARED_PASSWORD => self.shared_password(),
+            SHARED_ADMIN => self.shared_admin(),
+            SHARE_ALL => self.share_all(),
             CHECK_MANUAL => self.check_options(|s| s.check = CheckMode::Manual),
             CHECK_OFF => self.check_options(|s| s.check = CheckMode::Off),
             _ if CHECK_TIMES.iter().any(|(t, ..)| *t == id) => {
@@ -2642,7 +2786,7 @@ impl App {
                     let d = &*(l as *const NMTVDISPINFOW);
                     let on = match extra_slot(d.item.lParam) {
                         Some(n) => self.extra_node(n).is_some_and(|n| n.is('r')),
-                        None => d.item.lParam != ROOT,
+                        None => d.item.lParam != ROOT && !self.is_shared_root(d.item.lParam as usize) && self.allowed(d.item.lParam as usize, MAY_EDIT),
                     };
                     return !on as LRESULT;
                 }
@@ -2668,7 +2812,7 @@ impl App {
                     };
                     match changed {
                         Ok(true) => {
-                            self.set_dirty(true);
+                            self.changed();
                             self.fill_props();
                             return 1;
                         }
@@ -2680,7 +2824,7 @@ impl App {
                     let param = (*(l as *const NMTREEVIEWW)).itemNew.lParam;
                     let drag = match extra_slot(param) {
                         Some(n) if self.extra_node(n).is_some_and(|n| n.is('m')) => Drag::Extra(n),
-                        None if param != ROOT => Drag::Node(param as usize),
+                        None if param != ROOT && !self.is_shared_root(param as usize) => Drag::Node(param as usize),
                         _ => return 0,
                     };
                     self.drag.set(drag);
@@ -2688,6 +2832,10 @@ impl App {
                 }
                 NM_DBLCLK => {
                     if let Some((_, param)) = self.hit(cursor()) {
+                        if param >= 0 && self.is_shared_root(param as usize) && !self.shared_online() {
+                            PostMessageW(self.main, WM_COMMAND, SHARED_IN as usize, 0);
+                            return 1;
+                        }
                         let folder = match extra_slot(param) {
                             Some(slot) => self.extra_has_children() && !self.extra_node(slot).is_some_and(|n| n.is('t')),
                             None => param == ROOT || self.book.borrow().as_ref().is_none_or(|b| b.nodes[param as usize].is_folder),
@@ -2918,7 +3066,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             app.plugins.borrow_mut().iter_mut().for_each(Plugin::stop);
             // Lascia al controllo RDP il tempo di disconnettersi.
             let end = Instant::now() + Duration::from_secs(3);
-            while !app.closing.borrow().is_empty() && Instant::now() < end {
+            while (!app.closing.borrow().is_empty() || app.shared_sending()) && Instant::now() < end {
                 let mut m: MSG = std::mem::zeroed();
                 while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     DispatchMessageW(&m);
@@ -3021,12 +3169,13 @@ unsafe extern "system" fn paneproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 // ---- Richiesta password -------------------------------------------------------------------------------
 
 struct Ask {
+    title: Vec<u16>,
     label: Vec<u16>,
     answer: Option<String>,
 }
 
-fn ask_password(parent: HWND, label: &str) -> Option<String> {
-    let mut ask = Ask { label: wide(label), answer: None };
+fn ask_password(parent: HWND, title: &str, label: &str) -> Option<String> {
+    let mut ask = Ask { title: wide(title), label: wide(label), answer: None };
     // SAFETY: la finestra 100 è nelle risorse; `ask` vive finché la finestra è aperta.
     unsafe { DialogBoxParamW(GetModuleHandleW(null()), 100 as _, parent, Some(ask_proc), &mut ask as *mut _ as isize) };
     ask.answer.filter(|a| !a.is_empty())
@@ -3036,6 +3185,7 @@ unsafe extern "system" fn ask_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> isi
     match m {
         WM_INITDIALOG => {
             SetWindowLongPtrW(h, GWLP_USERDATA, l);
+            SetWindowTextW(h, (*(l as *const Ask)).title.as_ptr());
             SetDlgItemTextW(h, 101, (*(l as *const Ask)).label.as_ptr());
             1
         }

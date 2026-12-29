@@ -1,5 +1,7 @@
 //! Lettura e scrittura dei file `confCons.xml` di mRemoteNG, formato 2.6 - 2.9.
 
+use std::collections::HashMap;
+
 use aes_gcm::{
     aead::{consts::U16, Aead, KeyInit, Payload},
     aes::Aes256,
@@ -108,6 +110,10 @@ pub struct Book {
     pub nodes: Vec<Node>,
     pub roots: Vec<usize>,
     pub default_key: bool,
+    /// La radice delle connessioni condivise da un server: nell'albero, ma non nel file.
+    pub shared: Option<usize>,
+    /// Password appena ricevute dal server, per il tempo di usarle.
+    secrets: HashMap<usize, HashMap<String, String>>,
     root_attrs: Attrs,
     root_extra: String,
     full_encryption: bool,
@@ -249,6 +255,8 @@ impl Book {
             root_extra: extra_of(root),
             full_encryption,
             default_key: password.is_none(),
+            shared: None,
+            secrets: HashMap::new(),
             cipher,
         };
         if full_encryption {
@@ -281,6 +289,101 @@ impl Book {
                 self.add_children(n, Some(me));
             }
         }
+    }
+
+    /// Un libro senza file, per chi usa solo le connessioni condivise.
+    pub fn empty() -> Book {
+        const ITERATIONS: u32 = 10_000;
+        let cipher = Cipher::new(DEFAULT_PASSWORD, ITERATIONS);
+        let marker = cipher.encrypt("ThisIsNotProtected");
+        let iterations = ITERATIONS.to_string();
+        let root = [
+            ("Name", "Connessioni"), ("Export", "false"), ("EncryptionEngine", "AES"), ("BlockCipherMode", "GCM"),
+            ("KdfIterations", &iterations), ("FullFileEncryption", "false"), ("Protected", &marker), ("ConfVersion", "2.6"),
+        ];
+        Book {
+            name: "Connessioni".into(),
+            nodes: Vec::new(),
+            roots: Vec::new(),
+            default_key: true,
+            shared: None,
+            secrets: HashMap::new(),
+            root_attrs: root.map(|(k, v)| (k.to_owned(), v.to_owned())).to_vec(),
+            root_extra: String::new(),
+            full_encryption: false,
+            cipher,
+        }
+    }
+
+    pub fn id(&self, i: usize) -> &str {
+        lookup(&self.nodes[i].attrs, "Id").unwrap_or("")
+    }
+
+    pub fn attrs(&self, i: usize) -> impl Iterator<Item = (&str, &str)> {
+        self.nodes[i].attrs.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    pub(crate) fn decrypt(&self, text: &str) -> Result<String, Error> {
+        self.cipher.decrypt(text)
+    }
+
+    /// Sotto la radice condivisa, o lei stessa.
+    pub fn is_shared(&self, i: usize) -> bool {
+        self.shared.is_some_and(|r| self.is_inside(i, r))
+    }
+
+    /// La radice condivisa, creata se manca.
+    pub(crate) fn shared_root(&mut self, name: &str) -> usize {
+        let root = self.shared.unwrap_or_else(|| {
+            self.nodes.push(Node { parent: None, children: Vec::new(), is_folder: true, expanded: true, attrs: Vec::new(), extra: String::new() });
+            self.nodes.len() - 1
+        });
+        self.nodes[root].attrs = vec![("Name".into(), name.into())];
+        self.shared = Some(root);
+        root
+    }
+
+    pub(crate) fn put_shared(&mut self, known: Option<usize>, parent: usize, item: &crate::shared::Item) -> usize {
+        let mut attrs: Attrs = item.attrs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        put(&mut attrs, "Id", item.id.clone());
+        let i = known.unwrap_or_else(|| {
+            self.nodes.push(Node { parent: None, children: Vec::new(), is_folder: item.folder, expanded: false, attrs: Vec::new(), extra: String::new() });
+            self.nodes.len() - 1
+        });
+        self.nodes[i].attrs = attrs;
+        self.attach(i, Some(parent), None);
+        i
+    }
+
+    /// Le password di un nodo condiviso, finché non si tolgono con un elenco vuoto.
+    pub fn set_secret(&mut self, i: usize, all: HashMap<String, String>) {
+        if all.is_empty() {
+            self.secrets.remove(&i);
+        } else {
+            self.secrets.insert(i, all);
+        }
+    }
+
+    /// Una copia di una voce del file dentro le condivise. I valori presi dalle cartelle che non la
+    /// seguono diventano suoi.
+    pub fn copy_to(&mut self, i: usize, parent: usize, after: Option<usize>) -> usize {
+        let taken: Vec<(String, String)> = self
+            .attrs(i)
+            .filter_map(|(k, v)| crate::shared::inherited(k).filter(|_| is_true(v)))
+            .map(|k| (k.to_owned(), self.get(i, k).to_owned()))
+            .collect();
+        let copy = self.copy_into(i, Some(parent), after);
+        for (k, v) in taken {
+            self.set(copy, &k, &v);
+        }
+        copy
+    }
+
+    /// Tutto ciò che va nel file, per accorgersi se è cambiato.
+    pub fn local_state(&self) -> String {
+        let mut out = String::new();
+        self.roots.iter().for_each(|i| self.write_node(&mut out, *i, 0));
+        out.replace(" Expanded=\"true\"", "").replace(" Expanded=\"false\"", "")
     }
 
     /// Riscrive l'intero documento.
@@ -358,7 +461,8 @@ impl Book {
 
     /// Tutti i nodi collegati; ogni cartella precede i propri figli.
     pub fn order(&self) -> Vec<usize> {
-        let mut stack: Vec<usize> = self.roots.iter().rev().copied().collect();
+        // Le condivise per ultime, come nell'albero.
+        let mut stack: Vec<usize> = self.shared.into_iter().chain(self.roots.iter().rev().copied()).collect();
         let mut out = Vec::with_capacity(self.nodes.len());
         while let Some(i) = stack.pop() {
             out.push(i);
@@ -455,7 +559,7 @@ impl Book {
 
     pub fn inherits(&self, i: usize, key: &str) -> bool {
         let n = &self.nodes[i];
-        n.parent.is_some() && lookup(&n.attrs, &inherit_key(key)).is_some_and(is_true)
+        n.parent.is_some() && n.parent != self.shared && lookup(&n.attrs, &inherit_key(key)).is_some_and(is_true)
     }
 
     pub fn set_inherit(&mut self, i: usize, key: &str, on: bool) {
@@ -496,7 +600,17 @@ impl Book {
 
     /// Le password si decifrano solo al momento dell'uso.
     pub fn password(&self, i: usize) -> Result<String, Error> {
-        self.cipher.decrypt(self.get(i, "Password"))
+        self.secret(i, "Password")
+    }
+
+    pub fn secret(&self, i: usize, key: &str) -> Result<String, Error> {
+        if let Some(v) = self.secrets.get(&i).and_then(|s| s.get(key)) {
+            return Ok(v.clone());
+        }
+        match self.get(i, key) {
+            v if v.starts_with('*') => other("La password è sul server"),
+            v => self.cipher.decrypt(v),
+        }
     }
 
     /// Nodi che contengono tutte le parole cercate, con le cartelle che portano a loro.

@@ -20,6 +20,10 @@ The user interface is currently in Italian only.
   tab" in RustDesk's General settings. RustDesk must not be running as administrator.
   Its full screen button works, and the session returns to its tab afterwards.
 - **File transfer** with [WinSCP](https://winscp.net) for SSH, or with RustDesk.
+- **Shared connections** (optional): `imsRemoteBook-server`, for Windows and Linux, lets a team share connections
+  and passwords, with users, groups, per-folder permissions and an access log. They appear as a separate branch next
+  to your own file. Passwords stay on the server and are fetched only when used. Setup guide, in Italian:
+  [`server/LEGGIMI.md`](server/LEGGIMI.md). Use it on a local network or VPN, not on the open Internet.
 - **Plugins**: programs in a `plugin` folder next to `imsRemoteBook.exe` add their own branch to the tree,
   next to your connections (protocol in `src/tree.rs`). Only put programs you trust there.
 - **SSH keys** (`.ppk`), per connection or for a whole folder.
@@ -39,7 +43,8 @@ Not supported: VNC, SSH tunnels between connections, and credentials from extern
 
 ## Security
 
-- No telemetry and no automatic updates. The program only contacts the servers in your file. The
+- No telemetry and no automatic updates. The program only contacts the servers in your file and,
+  if you set one up, the shared server, whose certificate is checked before anything is sent. The
   reachability check opens and closes a TCP connection without sending anything, which may show up in
   server logs.
 - Passwords are decrypted only when needed and never appear on a command line. PuTTY and WinSCP read
@@ -61,7 +66,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 ```
 
 The program is `target/x86_64-pc-windows-gnu/release/imsRemoteBook.exe`. Run the tests with
-`cargo test`.
+`cargo test --workspace`. Build the server with `cargo build --release -p ims-remote-book-server`, on Linux too.
 
 ## License
 

@@ -32,6 +32,14 @@ Avvia `imsRemoteBook.exe` e apri il file dal menu File: la volta dopo si riapre 
 
 Le scorciatoie valgono quando il focus è su imsRemoteBook: dentro una sessione i tasti vanno al server.
 
+## Connessioni condivise
+
+Per usare le stesse connessioni e password in più persone c'è `imsRemoteBook-server`, per Windows e Linux: utenti,
+gruppi, permessi per cartella e un registro di chi ha usato che cosa. Ci si collega da Strumenti > "Server
+condiviso": compare un ramo "Connessioni condivise" accanto alle tue, e ognuno vi trova solo ciò che può vedere.
+Le modifiche a quel ramo si salvano subito sul server; il tuo file resta com'è. Le password restano sul server e
+arrivano solo quando servono. Come si installa: [`server/LEGGIMI.md`](server/LEGGIMI.md). Senza server non cambia nulla.
+
 ## Salvataggio
 
 Prima di ogni salvataggio la versione precedente viene copiata accanto al file
@@ -98,12 +106,13 @@ rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-Il programma è `target/x86_64-pc-windows-gnu/release/imsRemoteBook.exe`. Prove: `cargo test`.
+Il programma è `target/x86_64-pc-windows-gnu/release/imsRemoteBook.exe`. Prove: `cargo test --workspace`.
+Il server si compila con `cargo build --release -p ims-remote-book-server`, anche su Linux.
 
 ## Sicurezza
 
 - Nessuna telemetria e nessun aggiornamento automatico: il programma contatta solo i server del tuo
-  file. Per i pallini apre e chiude una connessione, senza inviare nulla: nei registri dei server può
+  file e, se lo imposti, il server condiviso, di cui controlla il certificato prima di inviare qualsiasi cosa. Per i pallini apre e chiude una connessione, senza inviare nulla: nei registri dei server può
   comparire come tentativo a vuoto.
 - L'eseguibile non è ancora firmato, quindi Windows o l'antivirus possono segnalarlo. Le versioni
   pubblicate sono compilate da GitHub Actions a partire da questi sorgenti, con l'impronta SHA-256.

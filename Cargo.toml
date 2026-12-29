@@ -1,6 +1,9 @@
+[workspace]
+members = [".", "server"]
+
 [package]
 name = "ims-remote-book"
-version = "0.8.0"
+version = "0.9.0"
 license = "GPL-2.0-or-later"
 repository = "https://github.com/msomma/imsRemoteBook"
 edition = "2021"
@@ -17,7 +20,10 @@ base64 = "0.22"
 getrandom = "0.3"
 pbkdf2 = "0.12"
 roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha1 = "0.10"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 rfd = "0.15"
@@ -27,6 +33,7 @@ windows-sys = { version = "0.60", features = [
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
+    "Win32_Networking_WinHttp",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",

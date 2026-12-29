@@ -12,9 +12,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component clippy
-      - run: cargo test --release --locked
-      - run: cargo clippy --release --locked -- -D warnings
-      - run: cargo build --release --locked
+      - run: cargo test --release --locked --workspace
+      - run: cargo clippy --release --locked --workspace -- -D warnings
+      - run: cargo build --release --locked --workspace
       - name: Pacchetto
         shell: pwsh
         run: |
@@ -27,9 +27,29 @@ jobs:
         with:
           name: imsRemoteBook-windows-x64
           path: imsRemoteBook
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-windows
+          path: target/release/imsRemoteBook-server.exe
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+      - run: cargo test --release --locked --workspace
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p ims-remote-book-server
+      - run: cp server/LEGGIMI.md LICENSE target/x86_64-unknown-linux-musl/release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-linux
+          path: |
+            target/x86_64-unknown-linux-musl/release/imsRemoteBook-server
+            target/x86_64-unknown-linux-musl/release/LEGGIMI.md
+            target/x86_64-unknown-linux-musl/release/LICENSE
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -38,10 +58,17 @@ jobs:
         with:
           name: imsRemoteBook-windows-x64
           path: imsRemoteBook
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: server-*
+          path: imsRemoteBook-server
+          merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           zip -r "imsRemoteBook-$TAG-windows-x64.zip" imsRemoteBook
+          chmod +x imsRemoteBook-server/imsRemoteBook-server
+          zip -r "imsRemoteBook-server-$TAG.zip" imsRemoteBook-server
           sha256sum imsRemoteBook-*.zip > SHA256SUMS.txt
           gh release create "$TAG" imsRemoteBook-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "imsRemoteBook $TAG" --generate-notes

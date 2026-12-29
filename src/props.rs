@@ -73,7 +73,7 @@ pub static PROPS: &[Prop] = &[
     p("Connessione", "Hostname", "Nome host / IP", Text, All, "L'indirizzo a cui connettersi. Per la WSL è il nome della distribuzione, o vuoto per quella predefinita; per RustDesk è l'ID."),
     p("Connessione", "Port", "Porta", Port, All, "La porta del servizio."),
     p("Connessione", "Username", "Nome utente", Text, All, "L'utente con cui accedere."),
-    p("Connessione", "Password", "Password", Password, All, "Salvata cifrata nel file di connessioni."),
+    p("Connessione", "Password", "Password", Password, All, "Salvata cifrata, nel file o sul server condiviso."),
     p("Connessione", CHECK, "Raggiungibilità", Choice(CHECKS), All, "Quando controllare se il server risponde: da solo, solo a richiesta o mai. Su una cartella vale per tutto il contenuto."),
     p("Connessione", "Domain", "Dominio", Text, Rdp, "Il dominio Windows dell'utente."),
     p("Protocollo", "ConnectToConsole", "Sessione console", Bool, Rdp, "Si collega alla sessione amministrativa del server (come mstsc /admin)."),

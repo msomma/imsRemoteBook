@@ -7,7 +7,8 @@ aggiornati insieme. Interfaccia, commenti e messaggi sono in italiano; i nomi ne
 ## Comandi
 
 ```bash
-cargo test                                              # nucleo, gira anche su Linux/WSL
+cargo test --workspace                                  # nucleo e server, gira anche su Linux/WSL
+cargo run -p ims-remote-book-server                     # server delle connessioni condivise
 cargo clippy --target x86_64-pc-windows-gnu             # senza avvisi
 cargo build --release --target x86_64-pc-windows-gnu    # serve gcc-mingw-w64-x86-64
 CONFCONS_FILE=/percorso/confCons.xml cargo test -- --include-ignored   # riscrittura di un file vero, in memoria
@@ -26,7 +27,17 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
   `rustdesk` (comando e scheda), `settings`, `win`
   (credenziali, pipe, appunti).
 
+- `src/shared.rs`: ciò che programma e server si scambiano, e i nodi condivisi dentro il `Book` (non vanno nel file).
+  `src/app/shared.rs` è il ramo "Connessioni condivise", `src/remote.rs` le richieste HTTPS.
+- `server/`: `imsRemoteBook-server`. `model` (utenti, permessi e operazioni, puro e con test), `api` (sessioni e
+  richieste), `net` (HTTPS), `vault` (file cifrati), `web/` (pagina di gestione).
+
 ## Regole
+
+- **Connessioni condivise**: decide sempre il server; il programma spegne solo le voci. Le password non viaggiano con
+  l'albero: al loro posto c'è `*id`, e si chiedono con `wait_secret`, che poi ripete l'azione. Ogni nuova operazione
+  deve reggere `nessun_giro_per_leggere_le_password`. Dopo una modifica chiama `changed()`, non `set_dirty`.
+- WinHTTP manda le intestazioni prima che si possa controllare il certificato: niente segreti lì, solo nel contenuto.
 
 - **Segreti**: mai un `confCons.xml` vero nel repository, nei log, nelle prove o in una segnalazione.
   Le fixture sono finte e nascono da `tests/genera_fixture.py`.
@@ -63,7 +74,7 @@ Da WSL, copia l'exe su un disco Windows (`/mnt/c/...`) prima di avviarlo.
 
 ## Versioni
 
-La versione sta in `Cargo.toml`, `res/app.rc` e `res/app.manifest`; una prova controlla che coincidano.
+La versione sta in `Cargo.toml`, `server/Cargo.toml`, `res/app.rc` e `res/app.manifest`; una prova controlla che coincidano.
 Un tag `vX.Y.Z` fa compilare e pubblicare la release da `.github/workflows/build.yml`.
 
 ## Stato
