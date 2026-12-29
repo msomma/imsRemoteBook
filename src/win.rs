@@ -136,7 +136,7 @@ pub fn unprotect(hex: &str) -> Option<String> {
             return None;
         }
         let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize);
-        let text: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        let text: Vec<u16> = bytes.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
         LocalFree(out.pbData as _);
         String::from_utf16(&text).ok()
     }
