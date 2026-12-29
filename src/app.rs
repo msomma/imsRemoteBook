@@ -8,6 +8,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     ptr::{null, null_mut},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -17,6 +18,7 @@ use ims_remote_book::{
     plan::{self, CheckMode, Kind},
     props::{self, Edit, Prop, PROPS, SSH_KEY},
     storage,
+    tree::{self, Message, Node},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -27,8 +29,10 @@ use windows_sys::Win32::{
 
 use crate::{
     launch,
+    plugin::{self, Plugin},
     session::{self, set_text, Change, Content, Session},
     settings::Settings,
+    table::{self, Line, Table},
     win::{self, wide},
 };
 
@@ -100,9 +104,6 @@ const CHECK_HOST: u16 = 52;
 const BAR_HIDE: u16 = 44;
 const BAR_SIDE: u16 = 45;
 const INHERIT: u16 = 43;
-/// Il primo plugin; gli altri di seguito.
-const PLUGIN: u16 = 300;
-const MAX_PLUGINS: usize = 20;
 const ID_SEARCH: u16 = 100;
 const ID_EDITOR: u16 = 101;
 
@@ -114,6 +115,8 @@ enum Drag {
     /// Divisorio fra albero e configurazione.
     Row,
     Node(usize),
+    /// Il nodo di un plugin.
+    Extra(usize),
 }
 
 /// Posizione di una voce trascinata rispetto a quella sotto il puntatore.
@@ -124,9 +127,50 @@ enum Place {
     After,
 }
 
+/// Una connessione o cartella, pronta per l'albero.
+struct Item {
+    node: usize,
+    parent: Option<usize>,
+    text: Vec<u16>,
+    image: i32,
+    open: bool,
+    bold: bool,
+    dot: u32,
+}
+
 enum Row {
     Category(&'static str),
     Prop(&'static Prop),
+    /// Un dettaglio di un plugin: si legge soltanto.
+    Fixed,
+}
+
+/// Un nodo di un plugin nell'albero, che nel suo lParam ha `extra_param` del posto in elenco. I posti
+/// non si riusano: così un numero vale sempre per lo stesso nodo.
+struct Slot {
+    plugin: usize,
+    id: String,
+    /// 0 se ora non è nell'albero.
+    item: HTREEITEM,
+    open: bool,
+}
+
+fn extra_param(slot: usize) -> isize {
+    -2 - slot as isize
+}
+
+fn extra_slot(param: isize) -> Option<usize> {
+    (param < ROOT).then(|| (-2 - param) as usize)
+}
+
+fn extra_icon(name: &str) -> i32 {
+    match name {
+        "folder" => 1,
+        "server" => 7,
+        "pc" => 8,
+        "info" => 9,
+        _ => 0,
+    }
 }
 
 struct Editor {
@@ -163,6 +207,10 @@ struct App {
     dirty: Cell<bool>,
     current: Cell<Option<usize>>,
     items: RefCell<HashMap<usize, HTREEITEM>>,
+    plugins: RefCell<Vec<Plugin>>,
+    slots: RefCell<Vec<Slot>>,
+    /// Il nodo di un plugin scelto nell'albero; vale solo se `current` è vuoto.
+    extra: Cell<Option<usize>>,
     /// Stiamo cambiando noi l'albero: ignora le sue notifiche.
     building: Cell<bool>,
     rows: RefCell<Vec<Row>>,
@@ -193,7 +241,7 @@ thread_local! {
     static APP: OnceCell<&'static App> = const { OnceCell::new() };
 }
 
-fn send(h: HWND, m: u32, w: usize, l: isize) -> isize {
+pub fn send(h: HWND, m: u32, w: usize, l: isize) -> isize {
     // SAFETY: chi chiama passa parametri coerenti con il messaggio.
     unsafe { SendMessageW(h, m, w, l) }
 }
@@ -218,7 +266,7 @@ fn cursor() -> POINT {
     p
 }
 
-fn child(parent: HWND, class: &str, text: &str, style: u32, ex: u32, id: u16) -> HWND {
+pub fn child(parent: HWND, class: &str, text: &str, style: u32, ex: u32, id: u16) -> HWND {
     // SAFETY: classi di sistema o registrate in `run`; stringhe terminate da zero.
     unsafe {
         CreateWindowExW(
@@ -298,7 +346,15 @@ pub fn run() {
         let file = arg.or_else(|| app.settings.borrow().find_book());
         match file {
             Some(p) => app.open(p),
-            None => app.status("Apri un file confCons.xml dal menu File"),
+            None => {
+                app.fill_tree();
+                app.status("Apri un file confCons.xml dal menu File");
+            }
+        }
+        let (plugins, bad) = plugin::start_all(main);
+        *app.plugins.borrow_mut() = plugins;
+        if !bad.is_empty() {
+            app.status(&bad.join(" - "));
         }
 
         let mut m: MSG = std::mem::zeroed();
@@ -345,11 +401,6 @@ fn menu() -> HMENU {
             }
             AppendMenuW(m, MF_POPUP, p as usize, wide(title).as_ptr());
         }
-        let plugins = launch::plugins();
-        if !plugins.is_empty() {
-            let list: Vec<(u16, &str)> = plugins.iter().take(MAX_PLUGINS).enumerate().map(|(n, (name, _))| (PLUGIN + n as u16, name.as_str())).collect();
-            InsertMenuW(m, 5, MF_BYPOSITION | MF_POPUP, popup(&list) as usize, wide("&Plugin").as_ptr());
-        }
         m
     }
 }
@@ -368,7 +419,7 @@ fn popup(entries: &[(u16, &str)]) -> HMENU {
 
 /// I pallini dell'albero: 1 ancora ignoto (grigio), 2 risponde (verde pieno), 3 non risponde
 /// (anello rosso, distinguibile anche senza colori). Lo 0 non viene mai disegnato.
-unsafe fn dot_images(size: i32) -> HIMAGELIST {
+pub unsafe fn dot_images(size: i32) -> HIMAGELIST {
     let list = ImageList_Create(size, size, ILC_COLOR32, 4, 0);
     let (center, outer) = ((size - 1) as f32 / 2.0, size as f32 * 0.30);
     for (rgb, inner) in [(0, outer), (0xA8A8A8u32, outer * 0.55), (0x2FA84Fu32, 0.0), (0xD13B3Bu32, outer * 0.5)] {
@@ -437,6 +488,9 @@ impl App {
             dirty: Cell::default(),
             current: Cell::default(),
             items: RefCell::default(),
+            plugins: RefCell::default(),
+            slots: RefCell::default(),
+            extra: Cell::new(None),
             building: Cell::default(),
             rows: RefCell::default(),
             collapsed: RefCell::default(),
@@ -513,13 +567,15 @@ impl App {
             }
         }
         send(self.tree, TVM_SETITEMHEIGHT, self.px(20) as usize, 0);
+        let tables: Vec<Rc<Table>> = self.sessions.borrow().iter().filter_map(|s| if let Content::Table(t) = &s.content { Some(t.clone()) } else { None }).collect();
+        tables.iter().for_each(|t| t.set_font(self.font.get(), dpi));
         send(self.tabs, TCM_SETPADDING, 0, (self.px(5) << 16 | self.px(22)) as isize);
         self.layout();
     }
 
     /// 0 mondo, 1 cartella, 2 Desktop remoto, 3 PuTTY, 4 sconosciuto. Usa le icone dei programmi.
     unsafe fn load_images(&self) -> HIMAGELIST {
-        let list = ImageList_Create(self.px(16), self.px(16), ILC_COLOR32 | ILC_MASK, 7, 0);
+        let list = ImageList_Create(self.px(16), self.px(16), ILC_COLOR32 | ILC_MASK, 10, 0);
         let stock = |id| {
             let mut i: SHSTOCKICONINFO = std::mem::zeroed();
             i.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
@@ -534,7 +590,7 @@ impl App {
             if icon.is_null() { stock(SIID_APPLICATION) } else { icon }
         };
         let (putty, rustdesk) = (self.settings.borrow().find_putty(), self.settings.borrow().find_rustdesk());
-        for icon in [stock(SIID_WORLD), stock(SIID_FOLDER), of_exe(Some(launch::mstsc_path())), of_exe(putty), stock(SIID_DOCNOASSOC), of_exe(Some(launch::wsl_path())), of_exe(rustdesk)] {
+        for icon in [stock(SIID_WORLD), stock(SIID_FOLDER), of_exe(Some(launch::mstsc_path())), of_exe(putty), stock(SIID_DOCNOASSOC), of_exe(Some(launch::wsl_path())), of_exe(rustdesk), stock(SIID_SERVER), stock(SIID_DESKTOPPC), stock(SIID_INFO)] {
             let icon = if icon.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { icon };
             ImageList_ReplaceIcon(list, -1, icon);
             DestroyIcon(icon);
@@ -707,7 +763,6 @@ impl App {
         let total = book.order().iter().filter(|i| !book.nodes[**i].is_folder).count();
         let note = if book.default_key { " - attenzione: il file non ha una password propria" } else { "" };
         *self.book.borrow_mut() = Some(book);
-        self.repaint.set(REPAINT);
         *self.on_disk.borrow_mut() = text;
         *self.path.borrow_mut() = Some(path.clone());
         self.settings.borrow_mut().book = Some(path);
@@ -775,21 +830,15 @@ impl App {
     }
 
     fn fill_tree(&self) {
-        struct Item {
-            node: usize,
-            parent: Option<usize>,
-            text: Vec<u16>,
-            image: i32,
-            open: bool,
-            bold: bool,
-            dot: u32,
-        }
         let query = text_of(self.search);
         let filtered = !query.trim().is_empty();
         let live: HashSet<usize> = self.sessions.borrow().iter().filter_map(|s| s.node).collect();
         let (root_name, list) = {
             let book = self.book.borrow();
-            let Some(b) = book.as_ref() else { return };
+            let Some(b) = book.as_ref() else {
+                drop(book);
+                return self.build_tree(None, Vec::new(), &query);
+            };
             let shown = if filtered { b.search(&query) } else { b.order() };
             let items: Vec<Item> = shown
                 .into_iter()
@@ -805,50 +854,396 @@ impl App {
                 .collect();
             (wide(&b.name), items)
         };
+        self.build_tree(Some(root_name), list, &query);
+    }
+
+    fn insert_item(&self, parent: HTREEITEM, text: &[u16], image: i32, param: isize, bold: bool, dot: u32) -> HTREEITEM {
+        // SAFETY: struttura azzerata; `text` vive oltre la chiamata, che lo copia.
+        let mut t: TVINSERTSTRUCTW = unsafe { std::mem::zeroed() };
+        t.hParent = parent;
+        t.hInsertAfter = TVI_LAST;
+        t.Anonymous.item = TVITEMW {
+            mask: TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_PARAM | TVIF_STATE,
+            hItem: 0,
+            state: if bold { TVIS_BOLD } else { 0 } | dot << 12,
+            stateMask: TVIS_BOLD | TVIS_STATEIMAGEMASK,
+            pszText: text.as_ptr() as _,
+            cchTextMax: 0,
+            iImage: image,
+            iSelectedImage: image,
+            cChildren: 0,
+            lParam: param,
+        };
+        send(self.tree, TVM_INSERTITEMW, 0, &t as *const _ as isize)
+    }
+
+    fn build_tree(&self, root_name: Option<Vec<u16>>, list: Vec<Item>, query: &str) {
         self.building.set(true);
         send(self.tree, WM_SETREDRAW, 0, 0);
         send(self.tree, TVM_DELETEITEM, 0, TVI_ROOT);
-        let insert = |parent: HTREEITEM, text: &[u16], image: i32, param: isize, bold: bool, dot: u32| {
-            // SAFETY: struttura azzerata; `text` vive oltre la chiamata, che lo copia.
-            let mut t: TVINSERTSTRUCTW = unsafe { std::mem::zeroed() };
-            t.hParent = parent;
-            t.hInsertAfter = TVI_LAST;
-            t.Anonymous.item = TVITEMW {
-                mask: TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_PARAM | TVIF_STATE,
-                hItem: 0,
-                state: if bold { TVIS_BOLD } else { 0 } | dot << 12,
-                stateMask: TVIS_BOLD | TVIS_STATEIMAGEMASK,
-                pszText: text.as_ptr() as _,
-                cchTextMax: 0,
-                iImage: image,
-                iSelectedImage: image,
-                cChildren: 0,
-                lParam: param,
-            };
-            send(self.tree, TVM_INSERTITEMW, 0, &t as *const _ as isize)
-        };
-        let root = insert(TVI_ROOT, &root_name, 0, ROOT, false, 0);
+        let expand = |h: HTREEITEM| send(self.tree, TVM_EXPAND, TVE_EXPAND as usize, h);
+        let root = root_name.map_or(0, |name| self.insert_item(TVI_ROOT, &name, 0, ROOT, false, 0));
         let mut map = HashMap::new();
         for it in &list {
             let parent = it.parent.and_then(|p| map.get(&p).copied()).unwrap_or(root);
-            map.insert(it.node, insert(parent, &it.text, it.image, it.node as isize, it.bold, it.dot));
+            map.insert(it.node, self.insert_item(parent, &it.text, it.image, it.node as isize, it.bold, it.dot));
         }
-        send(self.tree, TVM_EXPAND, TVE_EXPAND as usize, root);
+        expand(root);
         for it in list.iter().filter(|i| i.open) {
-            send(self.tree, TVM_EXPAND, TVE_EXPAND as usize, map[&it.node]);
+            expand(map[&it.node]);
         }
-        let target = self.current.get().and_then(|c| map.get(&c).copied());
+        self.add_extras(query);
+        if self.current.get().is_some() {
+            self.extra.set(None);
+        }
+        let extra = self.extra.get().map(|n| self.slots.borrow()[n].item).filter(|h| *h != 0);
+        let target = self.current.get().and_then(|c| map.get(&c).copied()).or(extra).unwrap_or(root);
+        if target == root {
+            self.extra.set(None);
+        }
         *self.items.borrow_mut() = map;
-        send(self.tree, TVM_SELECTITEM, TVGN_CARET as usize, target.unwrap_or(root));
+        send(self.tree, TVM_SELECTITEM, TVGN_CARET as usize, target);
         send(self.tree, WM_SETREDRAW, 1, 0);
-        send(self.tree, TVM_ENSUREVISIBLE, 0, target.unwrap_or(root));
+        send(self.tree, TVM_ENSUREVISIBLE, 0, target);
         self.building.set(false);
+    }
+
+    // ---- Rami dei plugin -----------------------------------------------------------------------------
+
+    /// Mette in fondo all'albero i rami dei plugin.
+    fn add_extras(&self, query: &str) {
+        self.slots.borrow_mut().iter_mut().for_each(|s| s.item = 0);
+        let filtered = !query.trim().is_empty();
+        let count = self.plugins.borrow().len();
+        for p in 0..count {
+            let nodes = self.plugins.borrow()[p].nodes.clone();
+            let shown = tree::search(&nodes, query);
+            let mut open = Vec::new();
+            for n in nodes.iter().zip(shown).filter(|(_, on)| *on).map(|(n, _)| n) {
+                let slot = self.slot(p, n);
+                let parent = if n.parent.is_empty() { TVI_ROOT } else { self.item_of(p, &n.parent) };
+                let item = self.insert_item(parent, &wide(&n.text), extra_icon(&n.icon), extra_param(slot), false, n.dot);
+                let mut slots = self.slots.borrow_mut();
+                slots[slot].item = item;
+                if slots[slot].open || filtered {
+                    open.push(item);
+                }
+            }
+            for item in open {
+                send(self.tree, TVM_EXPAND, TVE_EXPAND as usize, item);
+            }
+        }
+    }
+
+    fn slot(&self, plugin: usize, n: &Node) -> usize {
+        let mut slots = self.slots.borrow_mut();
+        slots.iter().position(|s| s.plugin == plugin && s.id == n.id).unwrap_or_else(|| {
+            slots.push(Slot { plugin, id: n.id.clone(), item: 0, open: n.is('o') });
+            slots.len() - 1
+        })
+    }
+
+    fn item_of(&self, plugin: usize, id: &str) -> HTREEITEM {
+        self.slots.borrow().iter().find(|s| s.plugin == plugin && s.id == id).map_or(0, |s| s.item)
+    }
+
+    /// Il nodo di un posto, se il plugin lo mostra ancora.
+    fn extra_node(&self, slot: usize) -> Option<Node> {
+        let slots = self.slots.borrow();
+        let s = slots.get(slot)?;
+        self.plugins.borrow()[s.plugin].nodes.iter().find(|n| n.id == s.id).cloned()
+    }
+
+    fn chosen_extra(&self) -> Option<(usize, Node)> {
+        let slot = self.extra.get().filter(|_| self.current.get().is_none())?;
+        Some((slot, self.extra_node(slot)?))
+    }
+
+    /// Manda al plugin un comando su un suo nodo.
+    fn tell(&self, slot: usize, word: &str, more: &[&str]) {
+        let Some((plugin, id)) = self.slots.borrow().get(slot).map(|s| (s.plugin, s.id.clone())) else { return };
+        // Per `run` il comando viene prima dell'id.
+        let fields: Vec<&str> = if word == "run" { [&["run"], more, &[&id]].concat() } else { [&[word, &id], more].concat() };
+        self.plugins.borrow_mut()[plugin].send(&fields);
+    }
+
+    fn plugins_tick(&self) {
+        let mut news = Vec::new();
+        for (p, plugin) in self.plugins.borrow_mut().iter_mut().enumerate().filter(|(_, p)| p.alive) {
+            loop {
+                match plugin.inbox.try_recv() {
+                    Ok(Message::Tree(nodes)) => plugin.pending = Some(nodes),
+                    Ok(m) => news.push((p, m)),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(_) => {
+                        plugin.alive = false;
+                        plugin.pending = Some(Vec::new());
+                        news.push((p, Message::Status(format!("Il plugin {} si è chiuso: riavvia il programma per riaprirlo", plugin.name))));
+                        break;
+                    }
+                }
+            }
+        }
+        // Rifare l'albero interromperebbe chi sta scrivendo un nome o trascinando.
+        let hold = send(self.tree, TVM_GETEDITCONTROL, 0, 0) != 0 || matches!(self.drag.get(), Drag::Node(_) | Drag::Extra(_));
+        let count = if hold { 0 } else { self.plugins.borrow().len() };
+        for p in 0..count {
+            let nodes = self.plugins.borrow_mut()[p].pending.take();
+            if let Some(n) = nodes {
+                self.show_extras(p, n);
+            }
+        }
+        for (p, m) in news {
+            match m {
+                Message::Status(text) => self.status(&text),
+                Message::Expand(id) => self.reveal(p, &id, false),
+                Message::Edit(id) => self.reveal(p, &id, true),
+                Message::Open(id) => {
+                    let slot = self.slots.borrow().iter().position(|s| s.plugin == p && s.id == id);
+                    if let Some((slot, node)) = slot.and_then(|s| Some((s, self.extra_node(s).filter(|n| n.is('t'))?))) {
+                        self.open_table(slot, &node);
+                    }
+                }
+                Message::Tree(_) => {}
+            }
+        }
+    }
+
+    fn show_extras(&self, p: usize, new: Vec<Node>) {
+        let old = std::mem::replace(&mut self.plugins.borrow_mut()[p].nodes, new.clone());
+        if old == new {
+            return;
+        }
+        let same = old.len() == new.len() && old.iter().zip(&new).all(|(a, b)| a.id == b.id && a.parent == b.parent);
+        if same && !self.is_filtered() {
+            for (a, b) in old.iter().zip(&new).filter(|(a, b)| (&a.text, a.dot, &a.icon) != (&b.text, b.dot, &b.icon)) {
+                debug_assert_eq!(a.id, b.id);
+                self.set_item(self.item_of(p, &b.id), &wide(&b.text), extra_icon(&b.icon), false, b.dot);
+            }
+        } else {
+            // Ricostruire non deve far scorrere ciò che si sta guardando.
+            let top = self.param_of(send(self.tree, TVM_GETNEXTITEM, TVGN_FIRSTVISIBLE as usize, 0));
+            self.fill_tree();
+            let item = match top {
+                Some(ROOT) | None => 0,
+                Some(t) => match extra_slot(t) {
+                    Some(n) => self.slots.borrow()[n].item,
+                    None => self.items.borrow().get(&(t as usize)).copied().unwrap_or(0),
+                },
+            };
+            if item != 0 {
+                send(self.tree, TVM_SELECTITEM, TVGN_FIRSTVISIBLE as usize, item);
+            }
+        }
+        let data = |nodes: &[Node], id: &str| nodes.iter().find(|n| n.id == id).map(|n| (n.text.clone(), n.data.clone()));
+        let chosen = self.extra.get().filter(|_| self.current.get().is_none()).map(|n| self.slots.borrow()[n].id.clone());
+        if chosen.is_some_and(|id| data(&old, &id) != data(&new, &id)) {
+            self.fill_props();
+        }
+        self.update_tables();
+    }
+
+    /// Apre un nodo e lo mostra, o comincia a rinominarlo.
+    fn reveal(&self, p: usize, id: &str, edit: bool) {
+        if self.is_filtered() {
+            set_text(self.search, "");
+        }
+        let found = self.slots.borrow().iter().position(|s| s.plugin == p && s.id == id && s.item != 0);
+        let Some(slot) = found else { return };
+        let item = self.slots.borrow()[slot].item;
+        self.current.set(None);
+        self.extra.set(Some(slot));
+        self.building.set(true);
+        send(self.tree, TVM_SELECTITEM, TVGN_CARET as usize, item);
+        self.building.set(false);
+        if edit {
+            self.fill_props();
+            return self.rename();
+        }
+        self.slots.borrow_mut()[slot].open = true;
+        send(self.tree, TVM_EXPAND, TVE_EXPAND as usize, item);
+        send(self.tree, TVM_ENSUREVISIBLE, 0, item);
+        self.fill_props();
+    }
+
+    fn extra_menu(&self, slot: Option<usize>) {
+        let Some(slot) = slot else { return };
+        let Some(node) = self.extra_node(slot).filter(|n| !n.menu.is_empty()) else { return };
+        // SAFETY: menu creato e distrutto qui.
+        let id = unsafe {
+            let m = CreatePopupMenu();
+            for (n, (command, text)) in node.menu.iter().enumerate() {
+                let flags = if command.is_empty() { MF_SEPARATOR } else if command.starts_with('-') { MF_STRING | MF_GRAYED } else { MF_STRING };
+                // Una scorciatoia si allinea a destra; `&` è testo, non una sottolineatura.
+                AppendMenuW(m, flags, n + 1, wide(text.replace('&', "&&")).as_ptr());
+            }
+            let p = cursor();
+            let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, self.main, null());
+            DestroyMenu(m);
+            id
+        };
+        // Il plugin può aver cambiato il menu mentre era aperto: vale quello che si è letto.
+        if let Some((command, _)) = node.menu.get((id as usize).wrapping_sub(1)) {
+            self.tell(slot, "run", &[command]);
+        }
+    }
+
+    /// Esegue un comando del nodo scelto, se il suo menu lo prevede.
+    fn extra_run(&self, command: &str) -> bool {
+        let Some((slot, _)) = self.chosen_extra().filter(|(_, n)| n.menu.iter().any(|m| m.0 == command)) else { return false };
+        self.tell(slot, "run", &[command]);
+        true
+    }
+
+    /// Seleziona nell'albero il nodo di un plugin, senza aprirlo.
+    fn select_extra(&self, slot: usize) {
+        self.end_edit(true);
+        self.current.set(None);
+        self.extra.set(Some(slot));
+        let item = self.slots.borrow()[slot].item;
+        if item != 0 {
+            self.building.set(true);
+            send(self.tree, TVM_SELECTITEM, TVGN_CARET as usize, item);
+            self.building.set(false);
+        }
+        self.fill_props();
+    }
+
+    // ---- Riepiloghi ----------------------------------------------------------------------------------
+
+    fn open_table(&self, slot: usize, node: &Node) {
+        let open = self.sessions.borrow().iter().position(|s| s.extra == Some(slot));
+        if let Some(n) = open {
+            return self.show_tab(n, true);
+        }
+        let pane = child(self.main, "ImsRemoteBookPane", "", WS_CLIPCHILDREN, 0, 0);
+        let table = Rc::new(Table::new(pane));
+        table.set_font(self.font.get(), self.dpi.get());
+        self.sessions.borrow_mut().push(Session { node: None, extra: Some(slot), title: node.text.clone(), pane, content: Content::Table(table), resized: None });
+        let n = self.sessions.borrow().len() - 1;
+        self.sync_tabs();
+        self.layout();
+        self.update_tables();
+        self.show_tab(n, true);
+    }
+
+    fn table_of(&self, want: impl Fn(&Table) -> bool) -> Option<(usize, Rc<Table>)> {
+        let list = self.sessions.try_borrow().ok()?;
+        let found = list.iter().find_map(|s| match &s.content {
+            Content::Table(t) if want(t) => Some((s.extra?, t.clone())),
+            _ => None,
+        });
+        found
+    }
+
+    /// Riporta nei riepiloghi aperti ciò che i plugin hanno detto; chiude quelli dei nodi spariti.
+    fn update_tables(&self) {
+        let all: Vec<(usize, HWND, String, Rc<Table>)> = self.sessions.borrow().iter().filter_map(|s| match &s.content {
+            Content::Table(t) => Some((s.extra?, s.pane, s.title.clone(), t.clone())),
+            _ => None,
+        }).collect();
+        for (slot, pane, title, table) in all {
+            let position = self.sessions.borrow().iter().position(|s| s.pane == pane);
+            let (Some(n), node) = (position, self.extra_node(slot)) else { continue };
+            let Some(node) = node else {
+                self.close_tab(n);
+                continue;
+            };
+            if node.text != title {
+                self.sessions.borrow_mut()[n].title = node.text.clone();
+                self.sync_tabs();
+            }
+            let plugin = self.slots.borrow()[slot].plugin;
+            let nodes = self.plugins.borrow()[plugin].nodes.clone();
+            let leaves = tree::leaves(&nodes, &node.id);
+            let spread = leaves.iter().any(|l| l.parent != node.id);
+            let mut columns = vec!["Nome".to_owned()];
+            if spread {
+                columns.push("In".into());
+            }
+            let fixed = columns.len();
+            for (k, _) in leaves.iter().flat_map(|l| &l.data) {
+                if !columns[fixed..].contains(k) {
+                    columns.push(k.clone());
+                }
+            }
+            let lines = leaves.iter().map(|l| {
+                let mut cells = vec![l.text.clone()];
+                if spread {
+                    cells.push(nodes.iter().find(|n| n.id == l.parent).map_or(String::new(), |n| n.text.clone()));
+                }
+                cells.extend(columns[fixed..].iter().map(|c| l.data.iter().find(|(k, _)| k == c).map_or(String::new(), |d| d.1.clone())));
+                Line { slot: self.slot(plugin, l), dot: l.dot, cells }
+            }).collect();
+            table.update(&node.note, columns, lines);
+            self.table_buttons(&table);
+        }
+    }
+
+    /// I comandi della riga scelta che diventano pulsanti; senza scelta, quelli della prima, spenti.
+    fn line_commands(&self, table: &Table) -> Vec<(String, String, bool)> {
+        let chosen = table.chosen();
+        let Some(node) = chosen.or(table.first()).and_then(|s| self.extra_node(s)) else { return Vec::new() };
+        node.menu
+            .iter()
+            .filter(|(c, _)| !c.is_empty())
+            .take(table::MAX_BUTTONS)
+            .map(|(c, t)| (c.clone(), t.split('\t').next().unwrap_or("").to_owned(), chosen.is_some() && !c.starts_with('-')))
+            .collect()
+    }
+
+    fn table_buttons(&self, table: &Table) {
+        let wanted: Vec<(String, bool)> = self.line_commands(table).into_iter().map(|(_, t, on)| (t, on)).collect();
+        table.set_buttons(&wanted);
+    }
+
+    /// Doppio clic o Invio su una riga di un riepilogo.
+    fn open_line(&self, list: HWND) {
+        if let Some(slot) = self.table_of(|t| t.list == list).and_then(|(_, t)| t.chosen()) {
+            self.tell(slot, "open", &[]);
+        }
+    }
+
+    /// Clic su un pulsante di un riepilogo.
+    fn table_command(&self, pane: HWND, id: u16) {
+        // SAFETY: semplice interrogazione.
+        let Some((slot, table)) = self.table_of(|t| unsafe { GetParent(t.list) } == pane) else { return };
+        if id == table::REFRESH {
+            return self.tell(slot, "open", &[]);
+        }
+        let command = self.line_commands(&table).into_iter().nth((id - table::BUTTON) as usize);
+        if let (Some(line), Some((command, _, true))) = (table.chosen(), command) {
+            self.tell(line, "run", &[&command]);
+        }
+        // Il pulsante premuto può spegnersi: la tastiera torna all'elenco.
+        // SAFETY: finestra nostra.
+        unsafe { SetFocus(table.list) };
+    }
+
+    fn extra_has_children(&self) -> bool {
+        let Some((slot, n)) = self.chosen_extra() else { return false };
+        let plugin = self.slots.borrow()[slot].plugin;
+        let found = self.plugins.borrow()[plugin].nodes.iter().any(|c| c.parent == n.id);
+        found
+    }
+
+    fn param_of(&self, item: HTREEITEM) -> Option<isize> {
+        if item == 0 {
+            return None;
+        }
+        // SAFETY: struttura azzerata.
+        let mut t: TVITEMW = unsafe { std::mem::zeroed() };
+        t.mask = TVIF_PARAM;
+        t.hItem = item;
+        send(self.tree, TVM_GETITEMW, 0, &mut t as *mut _ as isize);
+        Some(t.lParam)
     }
 
     /// Seleziona un nodo nell'albero e ne mostra le proprietà.
     fn select(&self, node: usize) {
         self.end_edit(true);
         self.current.set(Some(node));
+        self.extra.set(None);
         let item = self.items.borrow().get(&node).copied();
         if let Some(h) = item {
             self.building.set(true);
@@ -859,13 +1254,22 @@ impl App {
     }
 
     fn search_changed(&self) {
+        let query = text_of(self.search);
         let first = {
             let book = self.book.borrow();
-            let query = text_of(self.search);
             book.as_ref().filter(|_| !query.trim().is_empty()).and_then(|b| b.search(&query).into_iter().find(|i| !b.nodes[*i].is_folder))
         };
         if first.is_some() {
             self.current.set(first);
+        } else if !query.trim().is_empty() {
+            // Mai lasciare scelta una connessione che la ricerca nasconde: Invio la aprirebbe.
+            let count = self.plugins.borrow().len();
+            let extra = (0..count).find_map(|p| {
+                let nodes = self.plugins.borrow()[p].nodes.clone();
+                tree::best(&nodes, &query).map(|n| self.slot(p, &nodes[n]))
+            });
+            self.current.set(None);
+            self.extra.set(extra);
         }
         self.fill_tree();
         self.fill_props();
@@ -950,14 +1354,18 @@ impl App {
         };
         let bold = self.sessions.borrow().iter().any(|s| s.node == Some(node));
         let Some(h) = self.items.borrow().get(&node).copied() else { return };
+        self.set_item(h, &info.0, info.1, bold, info.2);
+    }
+
+    fn set_item(&self, h: HTREEITEM, text: &[u16], image: i32, bold: bool, dot: u32) {
         // SAFETY: struttura azzerata; il testo vive oltre la chiamata.
         let mut t: TVITEMW = unsafe { std::mem::zeroed() };
         t.mask = TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_STATE;
         t.hItem = h;
-        t.pszText = info.0.as_ptr() as _;
-        t.iImage = info.1;
-        t.iSelectedImage = info.1;
-        t.state = if bold { TVIS_BOLD } else { 0 } | info.2 << 12;
+        t.pszText = text.as_ptr() as _;
+        t.iImage = image;
+        t.iSelectedImage = image;
+        t.state = if bold { TVIS_BOLD } else { 0 } | dot << 12;
         t.stateMask = TVIS_BOLD | TVIS_STATEIMAGEMASK;
         send(self.tree, TVM_SETITEMW, 0, &t as *const _ as isize);
     }
@@ -973,11 +1381,7 @@ impl App {
             if item == 0 {
                 return None;
             }
-            let mut t: TVITEMW = std::mem::zeroed();
-            t.mask = TVIF_PARAM;
-            t.hItem = item;
-            send(self.tree, TVM_GETITEMW, 0, &mut t as *mut _ as isize);
-            Some((item, t.lParam))
+            Some((item, self.param_of(item)?))
         }
     }
 
@@ -985,7 +1389,18 @@ impl App {
     /// centro di una cartella ci si entra.
     fn drop_place(&self) -> Option<(HTREEITEM, isize, Place)> {
         let (item, target) = self.hit(cursor())?;
-        let folder = target != ROOT && self.book.borrow().as_ref().is_some_and(|b| b.nodes[target as usize].is_folder);
+        let extra = matches!(self.drag.get(), Drag::Extra(_));
+        // Ognuno a casa sua: le connessioni fra le connessioni, i nodi di un plugin fra i suoi.
+        let (folder, root) = match extra_slot(target) {
+            Some(slot) if extra => {
+                let Drag::Extra(from) = self.drag.get() else { return None };
+                let same = { let s = self.slots.borrow(); s[from].plugin == s[slot].plugin };
+                let n = self.extra_node(slot).filter(|n| same && (n.is('f') || n.is('m')))?;
+                (n.is('f'), !n.is('m'))
+            }
+            None if !extra => (target >= 0 && self.book.borrow().as_ref().is_some_and(|b| b.nodes[target as usize].is_folder), target == ROOT),
+            _ => return None,
+        };
         // SAFETY: il messaggio vuole la voce all'inizio del rettangolo che riempie.
         let part = unsafe {
             let mut r: RECT = std::mem::zeroed();
@@ -997,7 +1412,7 @@ impl App {
         };
         let open = send(self.tree, TVM_GETITEMSTATE, item as usize, TVIS_EXPANDED as isize) as u32 & TVIS_EXPANDED != 0;
         let place = match part {
-            _ if target == ROOT => Place::Inside,
+            _ if root => Place::Inside,
             ..25 if folder => Place::Before,
             // Sotto una cartella aperta c'è il suo contenuto: "dopo" non si capirebbe.
             76.. if folder && !open => Place::After,
@@ -1015,8 +1430,19 @@ impl App {
         send(self.tree, TVM_SETINSERTMARK, beside.is_some_and(|p| p.1 == Place::After) as usize, beside.map_or(0, |p| p.0));
     }
 
+    fn drop_extra(&self, slot: usize, target: isize, place: Place) {
+        let Some(to) = extra_slot(target).filter(|t| *t != slot) else { return };
+        let id = self.slots.borrow()[to].id.clone();
+        let place = match place {
+            Place::Before => "before",
+            Place::Inside => "inside",
+            Place::After => "after",
+        };
+        self.tell(slot, "move", &[&id, place]);
+    }
+
     fn drop_node(&self, node: usize) {
-        let Some((_, target, place)) = self.drop_place() else { return };
+        let Some((_, target, place)) = self.drop_place().filter(|d| d.1 >= ROOT) else { return };
         let moved = {
             let mut book = self.book.borrow_mut();
             let Some(b) = book.as_mut() else { return };
@@ -1059,6 +1485,14 @@ impl App {
                     cells.push((wide(format!("    {}", p.label(b, i))), wide(p.display(b, i) + inherited)));
                     rows.push(Row::Prop(p));
                 }
+            }
+        }
+        if let Some((_, n)) = self.chosen_extra().filter(|(_, n)| !n.data.is_empty()) {
+            cells.push((wide(format!("– {}", n.text)), vec![0]));
+            rows.push(Row::Fixed);
+            for (k, v) in &n.data {
+                cells.push((wide(format!("    {k}")), wide(v)));
+                rows.push(Row::Fixed);
             }
         }
         *self.rows.borrow_mut() = rows;
@@ -1135,6 +1569,7 @@ impl App {
         let Some(Row::Prop(prop)) = self.rows.borrow().get(row).map(|r| match r {
             Row::Prop(p) => Row::Prop(p),
             Row::Category(c) => Row::Category(c),
+            Row::Fixed => Row::Fixed,
         }) else { return };
         let value = {
             let b = self.book.borrow();
@@ -1356,29 +1791,8 @@ impl App {
         if web {
             return self.connect_window(node, false);
         }
-        self.add_tab(Some(node), None, title);
-        self.update_item(node);
-    }
-
-    fn open_plugin(&self, n: usize) {
-        self.end_edit(true);
-        let Some((title, exe)) = launch::plugins().into_iter().nth(n) else { return };
-        let open = self.sessions.borrow().iter().position(|s| s.plugin.as_ref() == Some(&exe));
-        match open {
-            Some(n) => {
-                self.show_tab(n, true);
-                let ended = !self.sessions.borrow()[n].is_live();
-                if ended {
-                    self.reconnect(n);
-                }
-            }
-            None => self.add_tab(None, Some(exe), title),
-        }
-    }
-
-    fn add_tab(&self, node: Option<usize>, plugin: Option<PathBuf>, title: String) {
         let pane = child(self.main, "ImsRemoteBookPane", "", WS_CLIPCHILDREN, 0, 0);
-        let session = Session { node, plugin, title, pane, content: Content::Ended("Connessione in corso...".into()), resized: None };
+        let session = Session { node: Some(node), extra: None, title, pane, content: Content::Ended("Connessione in corso...".into()), resized: None };
         let n = {
             let mut s = self.sessions.borrow_mut();
             s.push(session);
@@ -1388,17 +1802,18 @@ impl App {
         self.layout();
         self.show_tab(n, false);
         self.reconnect(n);
+        self.update_item(node);
     }
 
     /// Avvia (o riavvia) la sessione della scheda `n`.
     fn reconnect(&self, n: usize) {
-        let Some((node, plugin, pane, title)) = self.sessions.borrow().get(n).map(|s| (s.node, s.plugin.clone(), s.pane, s.title.clone())) else { return };
+        let Some((Some(node), pane, title)) = self.sessions.borrow().get(n).map(|s| (s.node, s.pane, s.title.clone())) else { return };
         let old = std::mem::replace(&mut self.sessions.borrow_mut()[n].content, Content::Ended("Connessione in corso...".into()));
         if let Content::Rdp(r) = &old {
             // SAFETY: finestra nostra.
             unsafe { ShowWindow(r.hwnd, SW_HIDE) };
         }
-        let mut old = Session { node, plugin: None, title: String::new(), pane: null_mut(), content: old, resized: None };
+        let mut old = Session { node: None, extra: None, title: String::new(), pane: null_mut(), content: old, resized: None };
         old.close();
         self.closing.borrow_mut().push((old, Instant::now()));
         // SAFETY: riquadro nostro.
@@ -1407,10 +1822,9 @@ impl App {
         self.busy.set(true);
         let result = {
             let (book, settings) = (self.book.borrow(), self.settings.borrow());
-            match (book.as_ref(), node, &plugin) {
-                (_, _, Some(exe)) => session::start_plugin(exe, pane).map(|c| (c, "")),
-                (Some(b), Some(node), _) => session::start(b, node, &settings, pane, self.main, self.dpi.get(), WM_SESSION),
-                _ => Err("Nessun file aperto".into()),
+            match book.as_ref() {
+                Some(b) => session::start(b, node, &settings, pane, self.main, self.dpi.get(), WM_SESSION),
+                None => Err("Nessun file aperto".into()),
             }
         };
         self.busy.set(false);
@@ -1534,9 +1948,11 @@ impl App {
         }
         self.fit(n);
         self.repaint.set(REPAINT);
-        let node = self.sessions.borrow()[n].node;
-        if let Some(node) = node.filter(|_| self.current.get() != node) {
-            self.select(node);
+        let (node, extra) = { let s = self.sessions.borrow(); (s[n].node, s[n].extra) };
+        match (node, extra) {
+            (Some(node), _) if self.current.get() != Some(node) => self.select(node),
+            (_, Some(slot)) if self.current.get().is_some() || self.extra.get() != Some(slot) => self.select_extra(slot),
+            _ => {}
         }
         if focus {
             self.focus_session(n);
@@ -1614,6 +2030,7 @@ impl App {
         for n in closed.into_iter().rev() {
             self.close_tab(n);
         }
+        self.plugins_tick();
         self.check_tick();
         let left = self.repaint.get();
         self.repaint.set(left.saturating_sub(1));
@@ -1816,7 +2233,8 @@ impl App {
     }
 
     fn rename(&self) {
-        let item = self.current.get().and_then(|c| self.items.borrow().get(&c).copied());
+        let extra = self.chosen_extra().filter(|(_, n)| n.is('r')).map(|(slot, _)| self.slots.borrow()[slot].item);
+        let item = self.current.get().and_then(|c| self.items.borrow().get(&c).copied()).or(extra);
         if let Some(h) = item {
             // SAFETY: finestra nostra.
             unsafe { SetFocus(self.tree) };
@@ -1825,6 +2243,9 @@ impl App {
     }
 
     fn delete(&self) {
+        if let Some((slot, _)) = self.chosen_extra() {
+            return self.tell(slot, "delete", &[]);
+        }
         let Some(node) = self.current.get() else { return };
         let question = {
             let b = self.book.borrow();
@@ -1860,6 +2281,10 @@ impl App {
     fn set_all_expanded(&self, on: bool) {
         if let Some(b) = self.book.borrow_mut().as_mut() {
             b.nodes.iter_mut().for_each(|n| n.expanded = on);
+        }
+        if !on {
+            // Aprire tutto si ferma alle connessioni: per un plugin può voler dire collegarsi ovunque.
+            self.slots.borrow_mut().iter_mut().for_each(|s| s.open = false);
         }
         self.fill_tree();
     }
@@ -1899,6 +2324,11 @@ impl App {
             CONNECT | CONNECT_NEW => {
                 if let Some(c) = current {
                     self.connect(c, id == CONNECT_NEW);
+                } else if let Some((slot, node)) = self.chosen_extra() {
+                    if node.is('t') {
+                        self.open_table(slot, &node);
+                    }
+                    self.tell(slot, "open", &[]);
                 }
             }
             CONNECT_WINDOW => {
@@ -1910,7 +2340,6 @@ impl App {
                 Some(c) if self.is_rdp(c) => self.connect_window(c, true),
                 _ => self.status("Scegli prima una connessione RDP"),
             },
-            PLUGIN.. => self.open_plugin((id - PLUGIN) as usize),
             RECONNECT => {
                 if let Some(a) = active {
                     self.reconnect(a);
@@ -1946,6 +2375,8 @@ impl App {
                     self.show_tab((a + 1) % count, false);
                 }
             }
+            NEW if self.extra_run("new") => {}
+            NEW_FOLDER if self.extra_run("folder") => {}
             NEW => self.insert_node(|b, f| b.add(f, false)),
             NEW_FOLDER => self.insert_node(|b, f| b.add(f, true)),
             DUPLICATE => {
@@ -2020,6 +2451,9 @@ impl App {
             }
             CHECK_NOW | CHECK_HOST => {
                 self.end_edit(true);
+                if id == CHECK_NOW {
+                    self.plugins.borrow_mut().iter_mut().for_each(|p| p.send(&["refresh"]));
+                }
                 let text = if self.settings.borrow().check == CheckMode::Off {
                     "Il controllo di raggiungibilità è disattivato: si cambia dal menu Strumenti".to_owned()
                 } else {
@@ -2135,6 +2569,10 @@ impl App {
                 }
                 _ => return false,
             },
+            VK_RETURN if self.table_of(|t| t.list == m.hwnd).is_some() => {
+                self.open_line(m.hwnd);
+                return true;
+            }
             VK_RETURN if m.hwnd == self.list => {
                 let row = send(self.list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
                 if row >= 0 {
@@ -2143,7 +2581,8 @@ impl App {
                 return true;
             }
             VK_RETURN => {
-                let folder = matches!((self.book.borrow().as_ref(), self.current.get()), (Some(b), Some(i)) if b.nodes[i].is_folder);
+                let folder = matches!((self.book.borrow().as_ref(), self.current.get()), (Some(b), Some(i)) if b.nodes[i].is_folder)
+                    || (self.extra_has_children() && !self.chosen_extra().is_some_and(|(_, n)| n.is('t')));
                 if folder && m.hwnd == self.tree {
                     let h = send(self.tree, TVM_GETNEXTITEM, TVGN_CARET as usize, 0);
                     send(self.tree, TVM_EXPAND, TVE_TOGGLE as usize, h);
@@ -2177,17 +2616,23 @@ impl App {
                 TVN_SELCHANGEDW => {
                     self.end_edit(true);
                     let param = (*(l as *const NMTREEVIEWW)).itemNew.lParam;
-                    self.current.set((param != ROOT).then_some(param as usize));
+                    self.current.set((param >= 0).then_some(param as usize));
+                    self.extra.set(extra_slot(param));
                     self.fill_props();
                     // Se la connessione è già aperta, porta in primo piano la sua scheda.
-                    let open = self.sessions.borrow().iter().position(|s| s.node.is_some_and(|n| n as isize == param));
+                    let open = self.sessions.borrow().iter().position(|s| s.node.is_some_and(|n| n as isize == param) || (s.extra.is_some() && s.extra == extra_slot(param)));
                     if let Some(n) = open.filter(|n| self.active.get() != Some(*n)) {
                         self.show_tab(n, false);
                     }
                 }
                 TVN_ITEMEXPANDEDW => {
                     let n = &*(l as *const NMTREEVIEWW);
-                    if n.itemNew.lParam != ROOT && !self.is_filtered() {
+                    let open = n.action == TVE_EXPAND;
+                    if let Some(slot) = extra_slot(n.itemNew.lParam) {
+                        // Anche durante una ricerca: aprendo un nodo si vuole vedere cosa contiene.
+                        self.slots.borrow_mut()[slot].open = open;
+                        self.tell(slot, if open { "expand" } else { "collapse" }, &[]);
+                    } else if n.itemNew.lParam != ROOT && !self.is_filtered() {
                         if let Some(b) = self.book.borrow_mut().as_mut() {
                             b.nodes[n.itemNew.lParam as usize].expanded = n.action == TVE_EXPAND;
                         }
@@ -2195,7 +2640,11 @@ impl App {
                 }
                 TVN_BEGINLABELEDITW => {
                     let d = &*(l as *const NMTVDISPINFOW);
-                    return (d.item.lParam == ROOT) as LRESULT;
+                    let on = match extra_slot(d.item.lParam) {
+                        Some(n) => self.extra_node(n).is_some_and(|n| n.is('r')),
+                        None => d.item.lParam != ROOT,
+                    };
+                    return !on as LRESULT;
                 }
                 TVN_ENDLABELEDITW => {
                     let d = &*(l as *const NMTVDISPINFOW);
@@ -2207,6 +2656,11 @@ impl App {
                         n += 1;
                     }
                     let name = String::from_utf16_lossy(std::slice::from_raw_parts(d.item.pszText, n));
+                    if let Some(slot) = extra_slot(d.item.lParam) {
+                        // Il nome cambia quando il plugin lo conferma.
+                        self.tell(slot, "rename", &[&name]);
+                        return 0;
+                    }
                     let node = d.item.lParam as usize;
                     let changed = match self.book.borrow_mut().as_mut() {
                         Some(b) => props::apply(b, node, &PROPS[0], &name),
@@ -2224,14 +2678,20 @@ impl App {
                 }
                 TVN_BEGINDRAGW if !self.is_filtered() => {
                     let param = (*(l as *const NMTREEVIEWW)).itemNew.lParam;
-                    if param != ROOT {
-                        self.drag.set(Drag::Node(param as usize));
-                        SetCapture(self.main);
-                    }
+                    let drag = match extra_slot(param) {
+                        Some(n) if self.extra_node(n).is_some_and(|n| n.is('m')) => Drag::Extra(n),
+                        None if param != ROOT => Drag::Node(param as usize),
+                        _ => return 0,
+                    };
+                    self.drag.set(drag);
+                    SetCapture(self.main);
                 }
                 NM_DBLCLK => {
                     if let Some((_, param)) = self.hit(cursor()) {
-                        let folder = param == ROOT || self.book.borrow().as_ref().is_none_or(|b| b.nodes[param as usize].is_folder);
+                        let folder = match extra_slot(param) {
+                            Some(slot) => self.extra_has_children() && !self.extra_node(slot).is_some_and(|n| n.is('t')),
+                            None => param == ROOT || self.book.borrow().as_ref().is_none_or(|b| b.nodes[param as usize].is_folder),
+                        };
                         if !folder {
                             // Dopo il doppio clic l'albero si riprende il focus: connetti subito dopo.
                             PostMessageW(self.main, WM_COMMAND, CONNECT as usize, 0);
@@ -2240,9 +2700,9 @@ impl App {
                     }
                 }
                 NM_RCLICK => {
-                    if let Some((item, _)) = self.hit(cursor()) {
+                    if let Some((item, param)) = self.hit(cursor()) {
                         send(self.tree, TVM_SELECTITEM, TVGN_CARET as usize, item);
-                        self.tree_menu();
+                        if param < ROOT { self.extra_menu(self.extra.get()) } else { self.tree_menu() }
                     }
                     return 1;
                 }
@@ -2304,10 +2764,12 @@ impl App {
                             Content::RustDesk(r) => ("Riporta RustDesk nella scheda", r.is_full()),
                             _ => ("Schermo intero", false),
                         };
+                        if self.sessions.borrow()[n].extra.is_some() {
+                            self.track(&[(CLOSE_TAB, "Chiudi"), (CLOSE_OTHERS, "Chiudi le altre")], &[], 0, None);
+                            return 0;
+                        }
                         let entries = [(RECONNECT, "Riconnetti"), (CONNECT_NEW, "Apri un'altra scheda uguale"), (FULLSCREEN, full), (0, ""), (CLOSE_TAB, "Chiudi"), (CLOSE_OTHERS, "Chiudi le altre")];
-                        let plugin = self.sessions.borrow()[n].plugin.is_some();
-                        let off: &[u16] = if plugin { &[CONNECT_NEW, FULLSCREEN] } else if on { &[] } else { &[FULLSCREEN] };
-                        self.track(&entries, off, 0, None);
+                        self.track(&entries, if on { &[] } else { &[FULLSCREEN] }, 0, None);
                     }
                 }
                 _ => {}
@@ -2392,7 +2854,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     app.config.set((bottom - p.y) * 96 / app.dpi.get() as i32);
                     app.layout();
                 }
-                Drag::Node(_) => {
+                Drag::Node(_) | Drag::Extra(_) => {
                     let place = app.drop_place().map(|(item, _, place)| (item, place));
                     app.show_drop(place);
                     SetCursor(LoadCursorW(null_mut(), if place.is_some() { IDC_HAND } else { IDC_NO }));
@@ -2400,7 +2862,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            let extra = if matches!(app.drag.get(), Drag::Extra(_)) { app.drop_place() } else { None };
             let d = app.drag.replace(Drag::None);
+            if let Drag::Extra(n) = d {
+                app.show_drop(None);
+                if let Some((_, target, place)) = extra.filter(|_| m == WM_LBUTTONUP) {
+                    app.drop_extra(n, target, place);
+                }
+            }
             if let Drag::Node(n) = d {
                 app.show_drop(None);
                 if m == WM_LBUTTONUP {
@@ -2436,7 +2905,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             return 0;
         }
         WM_CLOSE => {
-            let live = app.sessions.borrow().iter().filter(|s| s.is_live() && s.plugin.is_none()).count();
+            let live = app.sessions.borrow().iter().filter(|s| s.is_live() && s.extra.is_none()).count();
             let question = if live == 1 { "C'è una sessione aperta. Chiudere tutto?".into() } else { format!("Ci sono {live} sessioni aperte. Chiudere tutto?") };
             if live > 0 && message(h, &question, MB_ICONQUESTION | MB_YESNO) != IDYES {
                 return 0;
@@ -2446,6 +2915,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
             app.close_all();
             ShowWindow(h, SW_HIDE);
+            app.plugins.borrow_mut().iter_mut().for_each(Plugin::stop);
             // Lascia al controllo RDP il tempo di disconnettersi.
             let end = Instant::now() + Duration::from_secs(3);
             while !app.closing.borrow().is_empty() && Instant::now() < end {
@@ -2459,6 +2929,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             for (s, _) in app.closing.borrow_mut().iter_mut() {
                 s.kill();
             }
+            app.plugins.borrow_mut().iter_mut().for_each(|p| p.wait(2500));
             DestroyWindow(h);
         }
         WM_DESTROY => PostQuitMessage(0),
@@ -2501,6 +2972,17 @@ unsafe extern "system" fn paneproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 if let Some(Content::RustDesk(r)) = list.iter().find(|s| s.pane == h).map(|s| &s.content) {
                     r.show_full();
                 }
+            }
+        }
+        WM_COMMAND if w >> 16 == 0 && w as u16 >= table::REFRESH => app.table_command(h, w as u16),
+        WM_NOTIFY => {
+            let n = &*(l as *const NMHDR);
+            let Some((_, table)) = app.table_of(|t| t.list == n.hwndFrom) else { return 0 };
+            match n.code {
+                NM_DBLCLK => app.open_line(table.list),
+                NM_RCLICK => app.extra_menu(table.chosen()),
+                LVN_ITEMCHANGED => app.table_buttons(&table),
+                _ => {}
             }
         }
         WM_COMMAND if w as u16 == RECONNECT => {

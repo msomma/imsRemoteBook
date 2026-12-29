@@ -7,6 +7,8 @@ mod com;
 #[cfg(windows)]
 mod launch;
 #[cfg(windows)]
+mod plugin;
+#[cfg(windows)]
 mod rdp;
 #[cfg(windows)]
 mod rustdesk;
@@ -14,6 +16,8 @@ mod rustdesk;
 mod session;
 #[cfg(windows)]
 mod settings;
+#[cfg(windows)]
+mod table;
 #[cfg(windows)]
 mod win;
 

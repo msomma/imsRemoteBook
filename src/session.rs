@@ -1,9 +1,9 @@
 //! Una scheda: il suo riquadro e la sessione (PuTTY o Desktop remoto) che ci vive dentro.
 
 use std::{
-    path::{Path, PathBuf},
     process::Child,
     ptr::{null, null_mut},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
 };
 
-use crate::{launch, rdp::Rdp, rustdesk::{Hosted, Step}, settings::Settings, win::wide};
+use crate::{launch, rdp::Rdp, rustdesk::{Hosted, Step}, settings::Settings, table::Table, win::wide};
 
 pub enum Content {
     Putty { child: Child, hwnd: HWND, embeds: bool },
@@ -26,16 +26,17 @@ pub enum Content {
     Console { child: Child, hwnd: HWND, started: Instant },
     Rdp(Box<Rdp>),
     RustDesk(Box<Hosted>),
-    /// Un programma della cartella `plugin`, che crea la sua finestra dentro il riquadro.
-    Plugin { child: Child, hwnd: HWND },
+    /// Il riepilogo di un nodo di un plugin.
+    Table(Rc<Table>),
     /// Sessione finita: resta il motivo, con il pulsante per riconnettersi.
     Ended(String),
 }
 
 pub struct Session {
-    /// La connessione dell'albero; nessuna per i plugin.
+    /// La connessione dell'albero; nessuna per un riepilogo.
     pub node: Option<usize>,
-    pub plugin: Option<PathBuf>,
+    /// Il nodo di un plugin, come posto nell'elenco dell'albero.
+    pub extra: Option<usize>,
     pub title: String,
     pub pane: HWND,
     pub content: Content,
@@ -80,11 +81,6 @@ pub fn start(book: &Book, i: usize, settings: &Settings, pane: HWND, main: HWND,
         }
         _ => Err("Questo protocollo non si apre in una scheda".into()),
     }
-}
-
-pub fn start_plugin(exe: &Path, pane: HWND) -> Result<Content, String> {
-    let child = launch::plugin(exe, pane as isize)?;
-    Ok(Content::Plugin { child, hwnd: null_mut() })
 }
 
 fn class_is_putty(h: HWND) -> bool {
@@ -224,9 +220,10 @@ impl Session {
             return;
         }
         let inner = match &self.content {
-            Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } | Content::Plugin { hwnd, .. } => *hwnd,
+            Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } => *hwnd,
             Content::Rdp(r) => r.hwnd,
             Content::RustDesk(r) => return r.fit(self.pane),
+            Content::Table(t) => return t.fit(),
             Content::Ended(_) => return,
         };
         if !inner.is_null() {
@@ -241,9 +238,10 @@ impl Session {
 
     pub fn focus(&self) {
         let h = match &self.content {
-            Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } | Content::Plugin { hwnd, .. } => *hwnd,
+            Content::Putty { hwnd, .. } | Content::Console { hwnd, .. } => *hwnd,
             Content::Rdp(r) => r.hwnd,
             Content::RustDesk(r) => return r.focus(),
+            Content::Table(t) => t.list,
             Content::Ended(_) => self.pane,
         };
         if !h.is_null() {
@@ -339,26 +337,7 @@ impl Session {
                     Change::Failed
                 }
             },
-            Content::Plugin { child, hwnd } => {
-                if let Ok(Some(status)) = child.try_wait() {
-                    if status.success() && !hwnd.is_null() {
-                        return Change::Closed;
-                    }
-                    self.content = Content::Ended("Il plugin si è chiuso in modo imprevisto".into());
-                    return Change::Failed;
-                }
-                if !hwnd.is_null() {
-                    return Change::None;
-                }
-                // SAFETY: riquadro nostro.
-                *hwnd = unsafe { child_of_process(self.pane, child.id()) };
-                if hwnd.is_null() {
-                    return Change::None;
-                }
-                self.fit();
-                Change::Embedded
-            }
-            Content::Ended(_) => Change::None,
+            Content::Table(_) | Content::Ended(_) => Change::None,
         }
     }
 
@@ -370,22 +349,22 @@ impl Session {
             }
             // La chiusura della finestra avvisa anche i programmi che ci girano dentro.
             // SAFETY: come sopra.
-            Content::Console { hwnd, .. } | Content::Plugin { hwnd, .. } if !hwnd.is_null() => unsafe {
+            Content::Console { hwnd, .. } if !hwnd.is_null() => unsafe {
                 PostMessageW(*hwnd, WM_CLOSE, 0, 0);
             },
-            Content::Console { child, .. } | Content::Plugin { child, .. } => {
+            Content::Console { child, .. } => {
                 let _ = child.kill();
             }
             Content::Rdp(r) => r.disconnect(),
             Content::RustDesk(r) => r.close(),
-            Content::Ended(_) => {}
+            Content::Table(_) | Content::Ended(_) => {}
         }
     }
 
     /// Per una sessione che non si è chiusa in tempo.
     pub fn kill(&mut self) {
         match &mut self.content {
-            Content::Putty { child, .. } | Content::Console { child, .. } | Content::Plugin { child, .. } => {
+            Content::Putty { child, .. } | Content::Console { child, .. } => {
                 let _ = child.kill();
             }
             Content::RustDesk(r) => r.release(),
@@ -395,10 +374,10 @@ impl Session {
 
     pub fn finished(&mut self) -> bool {
         match &mut self.content {
-            Content::Putty { child, .. } | Content::Console { child, .. } | Content::Plugin { child, .. } => !matches!(child.try_wait(), Ok(None)),
+            Content::Putty { child, .. } | Content::Console { child, .. } => !matches!(child.try_wait(), Ok(None)),
             Content::Rdp(r) => r.is_idle(),
             Content::RustDesk(r) => r.finished(),
-            Content::Ended(_) => true,
+            Content::Table(_) | Content::Ended(_) => true,
         }
     }
 }

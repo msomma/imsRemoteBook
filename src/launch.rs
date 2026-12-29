@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command},
     sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -48,27 +48,6 @@ pub fn connect(book: &Book, i: usize, settings: &Settings, all_monitors: bool) -
         Some(Kind::RustDesk) => rustdesk(book, i, settings, false),
         None => Err(format!("Protocollo {protocol} non supportato")),
     }
-}
-
-/// I programmi nella cartella `plugin` accanto a imsRemoteBook, con il nome da mostrare.
-pub fn plugins() -> Vec<(String, PathBuf)> {
-    let dir = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("plugin")));
-    let mut all: Vec<(String, PathBuf)> = dir
-        .and_then(|d| std::fs::read_dir(d).ok())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
-        .filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), p)))
-        .collect();
-    all.sort();
-    all
-}
-
-/// Come PuTTYNG: il programma crea la sua finestra dentro quella indicata.
-pub fn plugin(exe: &Path, pane: isize) -> Result<Child, String> {
-    Command::new(exe).args(["-hwndparent", &pane.to_string()]).spawn().map_err(|e| format!("Il plugin non parte: {e}"))
 }
 
 fn system32(name: &str) -> PathBuf {

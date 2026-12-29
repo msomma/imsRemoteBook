@@ -58,9 +58,9 @@ Se un altro programma ha cambiato il file nel frattempo, viene chiesto prima di 
   Il suo pulsante di schermo intero funziona: uscendone la sessione torna nella scheda. Si può anche
   riportarla con tasto destro sulla scheda > "Riporta RustDesk nella scheda".
 - **HTTP/HTTPS**: il browser predefinito.
-- **Plugin**: ogni programma `.exe` nella cartella `plugin`, accanto a `imsRemoteBook.exe`, compare nel
-  menu Plugin e si apre in una scheda. Viene avviato con `-hwndparent <finestra>` e deve crearvi dentro
-  la sua. Mettici solo programmi di cui ti fidi.
+- **Plugin**: ogni programma `.exe` nella cartella `plugin`, accanto a `imsRemoteBook.exe`, parte con il
+  programma e aggiunge il suo ramo all'albero, sotto le connessioni, con menu, cartelle e un riepilogo in
+  una scheda. Il dialogo fra i due è descritto in `src/tree.rs`. Mettici solo programmi di cui ti fidi.
 
 ## Chiavi SSH
 

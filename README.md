@@ -20,7 +20,8 @@ The user interface is currently in Italian only.
   tab" in RustDesk's General settings. RustDesk must not be running as administrator.
   Its full screen button works, and the session returns to its tab afterwards.
 - **File transfer** with [WinSCP](https://winscp.net) for SSH, or with RustDesk.
-- **Plugins**: programs in a `plugin` folder next to `imsRemoteBook.exe` get their own menu entry and tab.
+- **Plugins**: programs in a `plugin` folder next to `imsRemoteBook.exe` add their own branch to the tree,
+  next to your connections (protocol in `src/tree.rs`). Only put programs you trust there.
 - **SSH keys** (`.ppk`), per connection or for a whole folder.
 - **Reachability check**: automatic, manual or off, in general or per host and folder.
 - Folders with inherited properties, search, drag and drop, sorting by name or by hand (Ctrl+Up/Down), and a sidebar you can move or hide.
