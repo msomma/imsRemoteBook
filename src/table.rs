@@ -9,9 +9,11 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::*,
-    Graphics::Gdi::{InvalidateRect, HFONT},
+    Graphics::Gdi::*,
     UI::{Controls::*, Input::KeyboardAndMouse::EnableWindow, WindowsAndMessaging::*},
 };
+
+use ims_remote_book::tree::Bar;
 
 use crate::{
     app::{child, dot_images, send},
@@ -23,6 +25,22 @@ use crate::{
 pub const BUTTON: u16 = 400;
 pub const REFRESH: u16 = 399;
 pub const MAX_BUTTONS: usize = 4;
+
+/// L'altezza di una barra con la sua riga di testo.
+const ROW: i32 = 42;
+
+const fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
+    r | g << 8 | b << 16
+}
+
+/// Il colore di una barra: normale, quasi piena, piena.
+fn fill(percent: u32) -> COLORREF {
+    match percent {
+        0..80 => rgb(0x34, 0x98, 0xDB),
+        80..90 => rgb(0xE6, 0x7E, 0x22),
+        _ => rgb(0xC0, 0x39, 0x2B),
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub struct Line {
@@ -39,6 +57,11 @@ pub struct Table {
     buttons: RefCell<Vec<(String, HWND)>>,
     columns: RefCell<Vec<String>>,
     lines: RefCell<Vec<Line>>,
+    bars: RefCell<Vec<Bar>>,
+    /// Dove si disegnano le barre.
+    area: Cell<RECT>,
+    /// Mostra una voce sola: le righe sono i suoi dettagli.
+    card: Cell<bool>,
     font: Cell<HFONT>,
     dpi: Cell<u32>,
 }
@@ -56,6 +79,9 @@ impl Table {
             buttons: RefCell::default(),
             columns: RefCell::default(),
             lines: RefCell::default(),
+            bars: RefCell::default(),
+            area: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
+            card: Cell::new(false),
             font: Cell::new(null_mut()),
             dpi: Cell::new(96),
         }
@@ -93,7 +119,81 @@ impl Table {
         }
         let top = gap * 2 + bar;
         place(self.label, gap, top, w - gap * 2, line);
-        place(self.list, gap, top + line, w - gap * 2, h - top - line - gap);
+        // Le barre lasciano sempre qualche riga all'elenco.
+        let (first, least) = (top + line, px(110));
+        let count = self.bars.borrow().len() as i32;
+        let tall = if count == 0 { 0 } else { (count * px(ROW) + gap).min((h - first - least).max(0)) };
+        self.area.set(RECT { left: gap, top: first, right: (w - gap).max(gap), bottom: first + tall });
+        place(self.list, gap, first + tall, w - gap * 2, h - first - tall - gap);
+        self.redraw();
+    }
+
+    fn redraw(&self) {
+        // SAFETY: finestra nostra; `paint` copre tutta l'area, quindi non serve cancellarla.
+        unsafe { InvalidateRect(self.pane, &self.area.get(), 0) };
+    }
+
+    pub fn set_card(&self, card: bool, bars: Vec<Bar>) {
+        self.card.set(card);
+        let old = std::mem::replace(&mut *self.bars.borrow_mut(), bars.clone());
+        if old.len() != bars.len() {
+            self.fit();
+        } else if old != bars {
+            self.redraw();
+        }
+    }
+
+    /// Le barre: nome a sinistra, testo a destra, sotto la barra. Si disegnano prima in memoria, così
+    /// aggiornandole non sfarfallano.
+    pub fn paint(&self, dc: HDC) {
+        let area = self.area.get();
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let px = |n: i32| n * self.dpi.get() as i32 / 96;
+        let bars = self.bars.borrow().clone();
+        // SAFETY: tutto ciò che si crea qui si elimina qui, dopo averlo tolto dal contesto.
+        unsafe {
+            let memory = CreateCompatibleDC(dc);
+            let bitmap = CreateCompatibleBitmap(dc, w, h);
+            let old_bitmap = SelectObject(memory, bitmap);
+            let old_font = SelectObject(memory, self.font.get());
+            let paint = |r: RECT, color: COLORREF| {
+                let brush = CreateSolidBrush(color);
+                FillRect(memory, &r, brush);
+                DeleteObject(brush);
+            };
+            FillRect(memory, &RECT { left: 0, top: 0, right: w, bottom: h }, GetSysColorBrush(COLOR_WINDOW));
+            SetBkMode(memory, TRANSPARENT as i32);
+            SetTextColor(memory, GetSysColor(COLOR_WINDOWTEXT));
+            let wide_enough = w.min(px(720));
+            for (n, b) in bars.iter().enumerate() {
+                let top = px(4) + n as i32 * px(ROW);
+                let (name, text) = (wide(&b.name), wide(&b.text));
+                let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
+                let mut size = RECT { left: 0, top, right: 0, bottom: top + px(18) };
+                DrawTextW(memory, name.as_ptr(), -1, &mut size, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+                let middle = (size.right + px(12)).min(wide_enough / 2);
+                let mut left = RECT { left: 0, top, right: middle, bottom: top + px(18) };
+                DrawTextW(memory, name.as_ptr(), -1, &mut left, flags);
+                let mut right = RECT { left: middle, right: wide_enough, ..left };
+                DrawTextW(memory, text.as_ptr(), -1, &mut right, flags | DT_RIGHT);
+                let edge = RECT { left: 0, top: top + px(20), right: wide_enough, bottom: top + px(32) };
+                let inner = RECT { left: edge.left + 1, top: edge.top + 1, right: edge.right - 1, bottom: edge.bottom - 1 };
+                paint(edge, rgb(0xC4, 0xCF, 0xD9));
+                paint(inner, rgb(0xEE, 0xF2, 0xF6));
+                let full = (inner.right - inner.left) * b.percent.min(100) as i32 / 100;
+                // Anche poco utilizzo si deve vedere.
+                let full = if b.percent > 0 { full.max(px(2)) } else { 0 };
+                paint(RECT { right: inner.left + full, ..inner }, fill(b.percent));
+            }
+            BitBlt(dc, area.left, area.top, w, h, memory, 0, 0, SRCCOPY);
+            SelectObject(memory, old_font);
+            SelectObject(memory, old_bitmap);
+            DeleteObject(bitmap);
+            DeleteDC(memory);
+        }
     }
 
     fn fit_columns(&self) {
@@ -207,6 +307,11 @@ impl Table {
 
     pub fn first(&self) -> Option<usize> {
         self.lines.borrow().first().map(|l| l.slot)
+    }
+
+    /// Il nodo a cui vanno i comandi: quello della riga scelta, o l'unico della scheda.
+    pub fn target(&self) -> Option<usize> {
+        self.chosen().or_else(|| self.first().filter(|_| self.card.get()))
     }
 
     /// Il posto del nodo nella riga scelta.

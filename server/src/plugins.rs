@@ -101,7 +101,7 @@ impl<'a> View<'a> {
                     (if off { format!("-{c}") } else { c.clone() }, t.clone())
                 });
                 let flags = n.flags.chars().filter(|f| !"mfr".contains(*f) || can.contains(&self.offer.edit)).collect();
-                Node { dot: n.dot, flags, menu: menu.collect(), data: n.data.clone(), note: n.note.clone(), ..bare }
+                Node { dot: n.dot, flags, menu: menu.collect(), data: n.data.clone(), note: n.note.clone(), bars: n.bars.clone(), ..bare }
             })
             .collect()
     }

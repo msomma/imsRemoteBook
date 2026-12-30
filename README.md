@@ -25,7 +25,7 @@ The user interface is currently in Italian only.
   to your own file. Passwords stay on the server and are fetched only when used. Setup guide, in Italian:
   [`server/LEGGIMI.md`](server/LEGGIMI.md). Use it on a local network or VPN, not on the open Internet.
 - **Plugins**: programs in a `plugin` folder next to `imsRemoteBook.exe` add their own branch to the tree,
-  next to your connections (protocol in `src/tree.rs`). The server has plugins too, with per-user permissions (`src/branch.rs`). Only put programs you trust there.
+  next to your connections, with summary tabs and usage bars (protocol in `src/tree.rs`). The server has plugins too, with per-user permissions (`src/branch.rs`). Only put programs you trust there.
 - **SSH keys** (`.ppk`), per connection or for a whole folder.
 - **Reachability check**: automatic, manual or off, in general or per host and folder.
 - Folders with inherited properties, search, drag and drop, sorting by name or by hand (Ctrl+Up/Down), and a sidebar you can move or hide.

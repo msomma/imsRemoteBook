@@ -1056,6 +1056,10 @@ impl App {
         if old == new {
             return;
         }
+        // Le barre cambiano di continuo: per loro non si tocca l'albero.
+        if tree::still(&old) == tree::still(&new) {
+            return self.update_tables();
+        }
         let same = old.len() == new.len() && old.iter().zip(&new).all(|(a, b)| a.id == b.id && a.parent == b.parent);
         if same && !self.is_filtered() {
             for (a, b) in old.iter().zip(&new).filter(|(a, b)| (&a.text, a.dot, &a.icon) != (&b.text, b.dot, &b.icon)) {
@@ -1197,6 +1201,15 @@ impl App {
             }
             let plugin = self.slots.borrow()[slot].plugin;
             let nodes = self.plugins.borrow()[plugin].nodes.clone();
+            if tree::is_card(&nodes, &node) {
+                let lines = node.data.iter().filter(|d| !d.1.is_empty()).enumerate();
+                let lines = lines.map(|(n, (k, v))| Line { slot, dot: if n == 0 { node.dot } else { 0 }, cells: vec![k.clone(), v.clone()] }).collect();
+                table.set_card(true, node.bars);
+                table.update(&node.note, vec!["Dettaglio".into(), "Valore".into()], lines);
+                self.table_buttons(&table);
+                continue;
+            }
+            table.set_card(false, node.bars.clone());
             let leaves = tree::leaves(&nodes, &node.id);
             let spread = leaves.iter().any(|l| l.parent != node.id);
             let mut columns = vec!["Nome".to_owned()];
@@ -1224,11 +1237,12 @@ impl App {
 
     /// I comandi della riga scelta che diventano pulsanti; senza scelta, quelli della prima, spenti.
     fn line_commands(&self, table: &Table) -> Vec<(String, String, bool)> {
-        let chosen = table.chosen();
+        // La scheda di una sola voce non ha niente da scegliere: i comandi sono i suoi.
+        let chosen = table.target();
         let Some(node) = chosen.or(table.first()).and_then(|s| self.extra_node(s)) else { return Vec::new() };
         node.menu
             .iter()
-            .filter(|(c, _)| !c.is_empty())
+            .filter(|(c, _)| !c.is_empty() && c != "open")
             .take(table::MAX_BUTTONS)
             .map(|(c, t)| (c.clone(), t.split('\t').next().unwrap_or("").to_owned(), chosen.is_some() && !c.starts_with('-')))
             .collect()
@@ -1241,7 +1255,10 @@ impl App {
 
     /// Doppio clic o Invio su una riga di un riepilogo.
     fn open_line(&self, list: HWND) {
-        if let Some(slot) = self.table_of(|t| t.list == list).and_then(|(_, t)| t.chosen()) {
+        if let Some(slot) = self.table_of(|t| t.list == list).and_then(|(_, t)| t.target()) {
+            if let Some(node) = self.extra_node(slot).filter(|n| n.is('t')) {
+                self.open_table(slot, &node);
+            }
             self.tell(slot, "open", &[]);
         }
     }
@@ -1254,7 +1271,7 @@ impl App {
             return self.tell(slot, "open", &[]);
         }
         let command = self.line_commands(&table).into_iter().nth((id - table::BUTTON) as usize);
-        if let (Some(line), Some((command, _, true))) = (table.chosen(), command) {
+        if let (Some(line), Some((command, _, true))) = (table.target(), command) {
             self.tell(line, "run", &[&command]);
         }
         // Il pulsante premuto può spegnersi: la tastiera torna all'elenco.
@@ -3131,7 +3148,7 @@ unsafe extern "system" fn paneproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             let Some((_, table)) = app.table_of(|t| t.list == n.hwndFrom) else { return 0 };
             match n.code {
                 NM_DBLCLK => app.open_line(table.list),
-                NM_RCLICK => app.extra_menu(table.chosen()),
+                NM_RCLICK => app.extra_menu(table.target()),
                 LVN_ITEMCHANGED => app.table_buttons(&table),
                 _ => {}
             }
@@ -3146,6 +3163,10 @@ unsafe extern "system" fn paneproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         WM_PAINT => {
             let mut p: PAINTSTRUCT = std::mem::zeroed();
             let dc = BeginPaint(h, &mut p);
+            // SAFETY: semplice interrogazione.
+            if let Some((_, table)) = app.table_of(|t| unsafe { GetParent(t.list) } == h) {
+                table.paint(dc);
+            }
             let text = app.sessions.try_borrow().ok().and_then(|l| {
                 l.iter().find(|s| s.pane == h).and_then(|s| match &s.content {
                     Content::Ended(t) => Some(format!("{}\n\n{t}", s.title)),

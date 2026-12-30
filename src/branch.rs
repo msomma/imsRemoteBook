@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::tree::Node;
+use crate::tree::{Bar, Node};
 
 /// Il permesso di un comando riservato agli amministratori: non si può dare a nessun altro.
 pub const ADMIN: &str = "admin";
@@ -50,6 +50,8 @@ pub struct Offered {
     pub menu: Vec<(String, String, String)>,
     pub data: Vec<(String, String)>,
     pub note: String,
+    #[serde(default)]
+    pub bars: Vec<Bar>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
